@@ -1,0 +1,90 @@
+name: Standalone distribution
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.toolchain }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        toolchain: [pinned, '1.96.0']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select minimum supported Rust
+        if: matrix.toolchain != 'pinned'
+        run: |
+          rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=${{ matrix.toolchain }}" >> "$GITHUB_ENV"
+      - run: rustc --version && cargo fetch --locked
+      - name: Formatting and lint
+        if: matrix.toolchain == 'pinned'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features --frozen -- -D warnings
+      - run: cargo test --workspace --all-features --frozen
+      - run: cargo build --release --frozen
+      - run: target/release/dn7-distribution check --config config.example.toml
+      - uses: actions/setup-node@v6
+        if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'
+        with:
+          node-version: '24'
+      - name: Standalone release and resilience
+        if: matrix.toolchain == 'pinned'
+        env:
+          BIN: target/release/dn7-distribution
+        run: |
+          python3 -B tests/workflow.py
+          python3 -B tests/resilience.py
+          python3 -B tests/versions.py
+          python3 -B tests/signing.py
+          python3 -B tests/transfer.py
+      - name: Publish through the local Action over HTTPS
+        if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'
+        run: BIN=target/release/dn7-distribution python3 -B tests/action.py
+      - name: Browser smoke test from a clean directory
+        if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          node scripts/test-directory.cjs
+      - run: git diff --exit-code -- Cargo.lock
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check RustSec advisories, licenses and sources
+        run: |
+          cargo fetch --locked
+          cargo install --locked --debug --root "$RUNNER_TEMP/audit" --version '=0.22.3' cargo-deny
+          export PATH="$RUNNER_TEMP/audit/bin:$PATH"
+          cargo deny --workspace --all-features --locked fetch db
+          cargo deny --workspace --all-features --frozen check advisories licenses sources
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh scripts/test-container.sh

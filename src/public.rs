@@ -1,0 +1,420 @@
+use crate::{
+    download::{self, FileInfo},
+    store::*,
+};
+use axum::{
+    Extension,
+    extract::State,
+    http::{HeaderMap, Method},
+    response::{Html, IntoResponse, Response},
+};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use std::{collections::BTreeMap, fmt::Write};
+
+pub fn encode(name: &str) -> String {
+    const SET: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'.')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'~');
+    utf8_percent_encode(name, SET).to_string()
+}
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+#[derive(Clone, Default)]
+struct Row {
+    name: String,
+    title: String,
+    detail: String,
+    stamp: i64,
+    bytes: Option<u64>,
+    digest: String,
+}
+enum Page {
+    Dir(Vec<Row>),
+    File(FileInfo),
+}
+
+#[derive(Default)]
+struct Project {
+    versions: Vec<Row>,
+    removed: std::collections::HashSet<String>,
+    pointers: BTreeMap<String, String>,
+    releases: BTreeMap<String, Release>,
+}
+struct Release {
+    stamp: i64,
+    files: BTreeMap<String, FileInfo>,
+}
+pub struct Catalog {
+    metadata: BTreeMap<String, axum::body::Bytes>,
+    pub purge: Vec<String>,
+    config: Settings,
+    index: Vec<Row>,
+    projects: BTreeMap<String, Project>,
+}
+
+impl Catalog {
+    pub fn load(db: &rusqlite::Connection) -> Result<Self> {
+        let mut catalog = Self {
+            metadata: BTreeMap::new(),
+            config: settings(db)?,
+            purge: Vec::new(),
+            index: Vec::new(),
+            projects: BTreeMap::new(),
+        };
+        let mut q = db.prepare(
+            "SELECT slug,name,description,updated FROM projects WHERE enabled=1 ORDER BY slug",
+        )?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(0)?;
+            catalog.projects.insert(name.clone(), Project::default());
+            catalog.index.push(Row {
+                name,
+                title: r.get(1)?,
+                detail: r.get(2)?,
+                stamp: r.get(3)?,
+                ..Row::default()
+            });
+        }
+        let mut q = db.prepare(
+            "SELECT r.project,r.version,r.id,r.updated,f.path,f.id,f.bytes,f.sha256,r.channel
+             FROM releases r JOIN projects p ON p.slug=r.project JOIN files f ON f.release=r.id
+             WHERE p.enabled=1 AND r.status='published' AND f.ready=1
+             ORDER BY r.updated DESC,r.version DESC",
+        )?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let slug: String = r.get(0)?;
+            let project = catalog.projects.get_mut(&slug).ok_or(INTERNAL)?;
+            let version: String = r.get(1)?;
+            let stamp = r.get(3)?;
+            let channel: String = r.get(8)?;
+            let release = project.releases.entry(version).or_insert_with_key(|name| {
+                project.versions.push(Row {
+                    name: name.clone(),
+                    title: channel,
+                    stamp,
+                    ..Row::default()
+                });
+                Release {
+                    stamp,
+                    files: BTreeMap::new(),
+                }
+            });
+            let path: String = r.get(4)?;
+            let name = path.rsplit('/').next().ok_or(INTERNAL)?.to_owned();
+            release.files.insert(
+                path,
+                FileInfo {
+                    project: slug.into(),
+                    release: r.get(2)?,
+                    id: r.get(5)?,
+                    len: r.get::<_, i64>(6)? as u64,
+                    digest: r.get(7)?,
+                    name,
+                },
+            );
+        }
+        let mut pointers =
+            db.prepare("SELECT project,name,target FROM pointers WHERE target IS NOT NULL AND document IS NOT NULL AND signature IS NOT NULL")?;
+        for row in pointers.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let item = row?;
+            if let Some(p) = catalog.projects.get_mut(&item.0) {
+                p.pointers.insert(item.1, item.2);
+            }
+        }
+        let mut deleted =
+            db.prepare("SELECT project,version,id,purge FROM releases WHERE status='removed'")?;
+        let mut cursor = deleted.query([])?;
+        while let Some(r) = cursor.next()? {
+            if let Some(p) = catalog.projects.get_mut(&r.get::<_, String>(0)?) {
+                p.removed.insert(r.get(1)?);
+            }
+            if r.get::<_, bool>(3)? {
+                catalog.purge.push(r.get(2)?);
+            }
+        }
+        let key =
+            serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]}).to_string();
+        catalog
+            .metadata
+            .insert(".well-known/dn7-distribution.json".into(), key.into());
+        let mut docs = db.prepare(
+            "SELECT r.project || '/' || r.version || '/manifest',m.document,m.signature
+            FROM releases r JOIN projects p ON p.slug=r.project JOIN manifests m ON m.release=r.id
+            WHERE p.enabled=1 AND r.status='published'
+            UNION ALL SELECT t.project || '/' || t.name,t.document,t.signature FROM pointers t
+            JOIN projects p ON p.slug=t.project WHERE p.enabled=1 AND t.target IS NOT NULL AND t.document IS NOT NULL AND t.signature IS NOT NULL",
+        )?;
+        let mut cursor = docs.query([])?;
+        while let Some(r) = cursor.next()? {
+            let name: String = r.get(0)?;
+            let sig = axum::body::Bytes::from(r.get::<_, String>(2)?);
+            catalog
+                .metadata
+                .insert(format!("{name}.json"), r.get::<_, String>(1)?.into());
+            catalog.metadata.insert(format!("{name}.sig"), sig.clone());
+            catalog.metadata.insert(format!("{name}.json.sig"), sig);
+        }
+        Ok(catalog)
+    }
+
+    fn lookup(&self, segments: &[String], is_dir: bool) -> Result<Page> {
+        if segments.is_empty() {
+            return Ok(Page::Dir(self.index.clone()));
+        }
+        let project = self.projects.get(&segments[0]).ok_or(MISSING)?;
+        if segments.len() == 1 {
+            return if is_dir {
+                Ok(Page::Dir(project.versions.clone()))
+            } else {
+                Err(MISSING)
+            };
+        }
+        if project.removed.contains(&segments[1]) {
+            return Err(Error(axum::http::StatusCode::GONE, "release removed"));
+        }
+        let release = project.releases.get(&segments[1]).ok_or(MISSING)?;
+        let mut prefix = segments[2..].join("/");
+        if !is_dir {
+            return release
+                .files
+                .get(&prefix)
+                .cloned()
+                .map(Page::File)
+                .ok_or(MISSING);
+        }
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        let mut children = BTreeMap::new();
+        for (path, file) in release.files.range(prefix.clone()..) {
+            let Some(rest) = path.strip_prefix(&prefix) else {
+                break;
+            };
+            let (name, bytes, digest) = match rest.split_once('/') {
+                Some((folder, _)) => (folder, None, String::new()),
+                None => (rest, Some(file.len), file.digest.clone()),
+            };
+            children.entry(name).or_insert_with(|| Row {
+                name: name.into(),
+                stamp: release.stamp,
+                bytes,
+                digest,
+                ..Row::default()
+            });
+        }
+        if children.is_empty() {
+            return Err(MISSING);
+        }
+        Ok(Page::Dir(children.into_values().collect()))
+    }
+}
+
+fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
+    let mut trail = String::new();
+    let mut path = String::from("/");
+    for name in segments {
+        path.push_str(&encode(name));
+        path.push('/');
+        let _ = write!(trail, "<a href=\"{path}\">{}</a><span>/</span>", esc(name));
+    }
+    let mut body = String::new();
+    if !segments.is_empty() {
+        body.push_str(r#"<a href="../" class="back"><svg aria-hidden="true"><use href="/assets/directory.svg#up"/></svg> ../ <span data-i18n="parent">Parent directory</span></a>"#)
+    }
+    if rows.is_empty() {
+        let (key, label) = if segments.is_empty() {
+            ("empty", "No projects published yet")
+        } else {
+            ("emptyFolder", "No files yet")
+        };
+        let _ = write!(
+            body,
+            r#"<div class="empty"><svg aria-hidden="true"><use href="/assets/directory.svg#folder"/></svg><p data-i18n="{key}">{label}</p></div>"#
+        );
+    } else {
+        body.push_str("<ul id=\"items\">");
+        for r in &rows {
+            let (icon, end, attr, meta) = match r.bytes {
+                Some(n) => (
+                    match r
+                        .name
+                        .rsplit_once('.')
+                        .map_or("", |(_, ext)| ext)
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "zip" | "gz" | "xz" | "tar" | "7z" | "dmg" | "pkg" | "deb" | "rpm" => {
+                            "package"
+                        }
+                        "exe" | "bin" | "sh" | "msi" => "binary",
+                        _ => "file",
+                    },
+                    "",
+                    " download",
+                    format!("<span class=\"size\" data-bytes=\"{n}\">{n} B</span>"),
+                ),
+                None if segments.len() == 1 => {
+                    let channel = esc(&r.title);
+                    (
+                        "folder",
+                        "/",
+                        " class=\"directory\"",
+                        format!(r#"<span class="channel {channel}">{channel}</span>"#),
+                    )
+                }
+                None => ("folder", "/", " class=\"directory\"", esc(&r.title)),
+            };
+            let action = if r.bytes.is_some() {
+                "download"
+            } else {
+                "next"
+            };
+            let name = esc(&r.name);
+            let link = format!("{path}{}{end}", encode(&r.name));
+            let _ = write!(
+                body,
+                r#"<li data-size="{}" data-time="{}"><a{attr} href="{link}"><svg aria-hidden="true"><use href="/assets/directory.svg#{icon}"/></svg><bdi dir="ltr">{name}{end}</bdi><svg class="go" aria-hidden="true"><use href="/assets/directory.svg#{action}"/></svg></a><span class="meta">{meta}</span><time data-time="{}">{}</time>"#,
+                r.bytes.unwrap_or(0),
+                r.stamp,
+                r.stamp,
+                r.stamp
+            );
+            if !r.detail.is_empty() {
+                let _ = write!(body, "<small>{}</small>", esc(&r.detail));
+            }
+            if r.bytes.is_some() {
+                let _ = write!(
+                    body,
+                    "<details><summary>SHA-256</summary><code>{}</code></details>",
+                    r.digest
+                );
+            }
+            body.push_str("</li>");
+        }
+        body.push_str("</ul>")
+    }
+    let logo = if c.logo.is_empty() {
+        "/assets/dn7.svg"
+    } else {
+        &c.logo
+    };
+    let template = include_str!("../web/public/index.html");
+    let mut out = String::with_capacity(template.len() + body.len());
+    for part in template.split("{{") {
+        if let Some((name, tail)) = part.split_once("}}") {
+            match name {
+                "title" => out.push_str(&esc(&c.title)),
+                "footer" => out.push_str(&esc(&c.footer)),
+                "logo" => out.push_str(&esc(logo)),
+                "github" => out.push_str(&esc(&c.github)),
+                "crumbs" => out.push_str(&trail),
+                "listing" => out.push_str(&body),
+                "count" => out.push_str(&rows.len().to_string()),
+                "metaKey" => out.push_str(match segments.len() {
+                    0 => "contents",
+                    1 => "type",
+                    _ => "size",
+                }),
+                "countKey" => out.push_str(if segments.len() >= 2 {
+                    "items"
+                } else {
+                    "folders"
+                }),
+                _ => unreachable!(),
+            }
+            out.push_str(tail);
+        } else {
+            out.push_str(part)
+        }
+    }
+    out
+}
+
+pub async fn browse(
+    State(s): State<Site>,
+    Extension(ip): Extension<crate::proxy::IpStatus>,
+    Extension(disconnect): Extension<crate::app::Disconnect>,
+    uri: axum::http::Uri,
+    method: Method,
+    h: HeaderMap,
+) -> Result<Response> {
+    if method != Method::GET && method != Method::HEAD {
+        return Err(MISSING);
+    }
+    let path = uri.path();
+    if !path.starts_with('/') {
+        return Err(MISSING);
+    }
+    let is_dir = path.ends_with('/');
+    let mut parts = vec![];
+    if path != "/" {
+        for raw in path[1..].strip_suffix('/').unwrap_or(&path[1..]).split('/') {
+            let name = percent_decode_str(raw).decode_utf8().map_err(|_| MISSING)?;
+            if matches!(name.as_ref(), "" | "." | "..") || name.contains(['/', '\\']) {
+                return Err(MISSING);
+            }
+            parts.push(name.into_owned());
+        }
+    }
+    let (config, page) = {
+        let current = s.catalog.load();
+        let snapshot = current.as_ref().ok_or(INTERNAL)?;
+        if !is_dir && let Some(doc) = snapshot.metadata.get(&parts.join("/")) {
+            return Ok((
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                doc.clone(),
+            )
+                .into_response());
+        }
+        if let [slug, name, ..] = parts.as_slice()
+            && let Some(suffix) = path.splitn(4, '/').nth(3)
+            && let Some(target) = snapshot
+                .projects
+                .get(slug)
+                .and_then(|p| p.pointers.get(name))
+        {
+            // Segments have been validated. Keep path escaping, directory slash and query intact.
+            let mut location = format!("/{}/{}/{}", slug, encode(target), suffix);
+            if let Some(query) = uri.query() {
+                location.push('?');
+                location.push_str(query);
+            }
+            return Ok((
+                axum::http::StatusCode::FOUND,
+                [(axum::http::header::LOCATION, location)],
+            )
+                .into_response());
+        }
+        (snapshot.config.clone(), snapshot.lookup(&parts, is_dir)?)
+    };
+    match page {
+        Page::Dir(rows) => Ok(Html(render(&config, &parts, rows)).into_response()),
+        Page::File(info) => {
+            download::send(
+                s,
+                ip.client_ip,
+                config,
+                info,
+                h,
+                method == Method::HEAD,
+                disconnect,
+            )
+            .await
+        }
+    }
+}

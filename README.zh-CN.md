@@ -1,0 +1,88 @@
+# DN7 Distribution
+
+独立的单机软件分发站。一个可执行文件包含公开下载目录、管理后台、发布 API 和 SQLite 支持。管理员按项目签发 Key，构建程序整批发布，访客匿名下载。站点数据和制品都存放在本机。
+
+[English](README.md) · [发布 API](API.md) · [部署与运维](deploy/README.md) · [系统架构](ARCHITECTURE.md)
+
+## 首次启动
+
+从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。以 x86_64 为例，ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
+
+```sh
+chmod +x ./dn7-distribution-v0.1.0-linux-x86_64
+./dn7-distribution-v0.1.0-linux-x86_64
+```
+
+首次运行自动在程序旁创建 `config.toml` 和 `data/`。按提示为 `admin` 设置密码，服务随即启动。再次运行直接使用原有配置和账号。默认仅监听 `127.0.0.1:8080`，端口占用时可修改配置中的 `server.listen`。升级时保留同目录的配置和数据，先打磁盘快照。
+
+### 从源码构建或指定配置
+
+源码构建需要 Rust 1.96 或更高版本、C/C++ 工具链和 CMake。以下是独立的手动初始化方式，已运行过单文件程序的站点无需再执行 `init`。
+
+```sh
+cargo build --release --locked
+export BIN="$PWD/target/release/dn7-distribution"
+cp -n config.example.toml config.toml
+"$BIN" check --config config.toml
+"$BIN" init --config config.toml
+"$BIN" serve --config config.toml
+```
+
+- `check` 只检查 TOML 与 TLS 材料。`init` 交互输入两次密码，长度 12–256 字节，无默认密码。自动化可通过标准输入传入一行。每个数据目录只能初始化一次。初始账号为 `admin`，可在初始化命令末尾加 `--username <账号>` 指定。
+- [后台](http://127.0.0.1:8080/admin/) 需要同时输入账号与密码。通过「设置 → 账号与密码」或点击顶部账号可修改两者，修改时须验证当前密码。账号区分大小写，长度为 1–64 个字符，不含空白和控制字符。仅改账号时将新密码和确认框留空。会话最长 12 小时，退出使当前会话失效，修改账号或密码使所有会话失效。`serve` 在空目录也能启动，初始化管理员前不能登录。
+- [下载站](http://127.0.0.1:8080/) 以浏览器语言显示 21 种语言和地区版本，无匹配或禁用脚本时显示英文。语言不改变 URL。[健康检查](http://127.0.0.1:8080/healthz) 成功返回 `ok`。
+- 数据目录默认为配置文件旁的 `data/`。首次初始化会创建 v1 数据库并生成站点签名私钥。只允许一个进程持有站点锁。Ctrl+C 或 SIGTERM 停机。公网使用 HTTPS 或可信代理，详见[部署说明](deploy/README.md)。
+
+全站和项目统计共用同一个起始时间。独立 IP 数单独累计，摘要在最后一次完整下载满 90 天后过期，再次下载会重新计数。
+
+## 从项目到下载
+
+1. 在后台进入「项目 → 新建项目」，填写目录路径 `xxx` 与项目名称，可选填项目描述。目录路径创建后固定。停用会隐藏目录和直链，保留文件，暂停 API 访问。
+2. 在项目页选「手动发布」，填写 `v1.0.0`，选择多个文件或目录。浏览器通过 Web Crypto 逐个校验，单文件最多 512 MiB，需 HTTPS 或本机回环地址。更大的文件使用 Action 或 API。
+3. 全部文件验证完成后，访问 `/xxx/v1.0.0/`。支持目录搜索和排序、查看 SHA-256、HEAD 和单段 Range。发布失败时使用原版本、原身份和完全相同的文件重试。下架需确认，已下架版本号永久保留。
+4. 「设置」可改站点名称、HTTPS 图标、页脚、GitHub 链接、管理员密码及并发和带宽上限。默认带宽上限为全站 100 Mbps、单 IP 30 Mbps、单连接 24 Mbps。同一 IP 的所有下载连接共享单 IP 限额。填写 0 表示不限速。新配置用于后续请求。
+
+## GitHub 自动发布
+
+在项目页进入「管理 Key → 新建 Key」，或在「API Key」页按名称、目录搜索并选择项目。电脑端项目列表在左侧，手机端在顶部。核对签发窗口中的所属项目后再生成 Key。默认勾选上传和发布，按需设置到期时间。明文仅显示一次。在**构建项目的仓库**中创建 Actions Secret `DN7_DISTRIBUTION_KEY`。轮换时先创建新 Key，替换 Secret 并确认发布成功，再撤销旧 Key。
+
+构建任务将多平台文件汇总到 `dist/`，在标签工作流最后加一次发布步骤。示例中的 `@main` 需要先把此 Action 发布到目标仓库对应分支。正式使用时将其换成已审查的完整提交 SHA，并替换站点域名。当前仓库内的本地测试直接执行工作区脚本。
+
+```yaml
+- uses: Digital-Network-7/DN7-Distribution@main
+  id: release
+  with:
+    server: https://downloads.example.org
+    api-key: ${{ secrets.DN7_DISTRIBUTION_KEY }}
+    version: ${{ github.ref_name }}
+    files: dist/**
+```
+
+`dist/linux/app` 发布为 `/xxx/<版本>/linux/app`。`files` 支持逐行填写相对于工作区的 glob，去掉共同的固定目录前缀。使用专门的制品目录，排除隐藏文件和符号链接。若无匹配则失败。成功后通过 `steps.release.outputs.url` 获取链接。完整样例见[标签构建工作流](deploy/example-workflow.yml)。
+
+清单变化时，默认返回冲突。在 `with` 下添加 `replace-pending: true` 可丢弃同一 Key 的冲突待发布批次，重建一次。请串行运行同版本任务。若已换 Key，由管理员在「项目 → 版本记录 → 丢弃批次」释放未发布版本号。
+
+请将整个数据目录（含 `signing.key`）放在同一块磁盘上，升级前先做磁盘快照。快照包含私钥，须按私钥标准加密保管并限制访问。`cleanup` 支持在线执行。详见[运维说明](deploy/README.md#磁盘快照和在线清理)。
+
+### 版本通道与签名
+
+项目页可以管理版本分类、锁定 `latest` 和 `preview`、保留版本、预览存储清理。Action 可选传 `channel` 和 `public-key`，发布后自动验签。下载端使用 `verify --public-key` 校验镜像时，需通过可信渠道取得完整的公钥集文件。详见[发布接口](API.md)与[镜像校验说明](deploy/README.md#签名和镜像校验)。
+
+## 验收
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo build --release --locked
+export BIN=target/release/dn7-distribution
+python3 -B tests/workflow.py
+python3 -B tests/resilience.py
+python3 -B tests/versions.py
+python3 -B tests/signing.py
+python3 -B tests/action.py
+node scripts/test-directory.cjs
+sh scripts/test-container.sh
+```
+
+测试使用临时站点。Action 测试需要 Node 24 和 OpenSSL，浏览器测试需要可解析的 `playwright-core` 及 `CHROME_BIN` 指向 Chrome，容器测试需要 Docker。具体依赖见 [CI](.github/workflows/ci.yml)。

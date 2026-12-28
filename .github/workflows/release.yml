@@ -1,0 +1,116 @@
+name: Linux release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            cpu: x86_64
+          - runner: ubuntu-24.04-arm
+            cpu: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CPU: ${{ matrix.cpu }}
+      TARGET: ${{ matrix.cpu }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check version and prepare native musl toolchain
+        run: |
+          test "$(uname -m)" = "$CPU"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          rustup target add "$TARGET"
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          cargo test --locked --target "$TARGET"
+      - name: Run the standalone executable twice
+        run: |
+          set -euo pipefail
+          name="dn7-distribution-$GITHUB_REF_NAME-linux-$CPU"
+          mkdir dist
+          install -m755 "target/$TARGET/release/dn7-distribution" "dist/$name"
+          readelf -l "dist/$name" > headers
+          if grep -q INTERP headers; then exit 1; fi
+          cd dist
+          for run in first restart; do
+            if [ "$run" = first ]; then
+              openssl rand -hex 24 | "./$name" &
+            else
+              "./$name" </dev/null &
+            fi
+            pid=$!
+            trap 'kill "$pid" || true' EXIT
+            test "$(curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:8080/healthz)" = ok
+            curl -fsS http://127.0.0.1:8080/admin/ -o ../admin.html
+            grep -q /assets/admin.js ../admin.html
+            kill -TERM "$pid"
+            wait "$pid"
+            trap - EXIT
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.cpu }}
+          path: dist/dn7-distribution-${{ github.ref_name }}-linux-${{ matrix.cpu }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - name: Publish both standalone Linux executables
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=("dn7-distribution-$GITHUB_REF_NAME-linux-x86_64" "dn7-distribution-$GITHUB_REF_NAME-linux-aarch64")
+          for file in "${files[@]}"; do readelf -h "$file" >/dev/null; done
+          {
+            echo '独立软件分发站，内置下载目录、管理后台、发布 API 和 SQLite。'
+            echo
+            echo '运行 `uname -m`，下载与系统架构对应的 Linux 可执行文件。放到可写的独立目录中，无需解压。'
+            echo
+            echo '```sh'
+            echo "chmod +x ./dn7-distribution-$GITHUB_REF_NAME-linux-\$(uname -m)"
+            echo "./dn7-distribution-$GITHUB_REF_NAME-linux-\$(uname -m)"
+            echo '```'
+            echo
+            echo '首次启动按提示为 `admin` 设置密码。配置 `config.toml` 和站点数据 `data/` 保存在程序旁，后续直接运行同一个文件。'
+            echo
+            echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
+            echo
+            echo '### SHA-256'
+            echo '```text'
+            sha256sum "${files[@]}"
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "DN7 Distribution $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

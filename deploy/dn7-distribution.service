@@ -1,0 +1,24 @@
+[Unit]
+Description=DN7 Distribution
+After=network.target
+
+[Service]
+Type=simple
+User=dn7
+Group=dn7
+StateDirectory=dn7-distribution
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/dn7-distribution check --config /etc/dn7/site.toml
+ExecStart=/usr/local/bin/dn7-distribution serve --config /etc/dn7/site.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

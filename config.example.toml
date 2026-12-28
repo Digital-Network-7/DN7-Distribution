@@ -1,0 +1,4 @@
+# HTTP listener. Use an explicit IP address and port.
+# Port 0 asks the OS for a free port.
+[server]
+listen = "127.0.0.1:8080"

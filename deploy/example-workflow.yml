@@ -1,0 +1,24 @@
+# Copy to .github/workflows/distribute.yml after publishing the Action.
+# Replace the server and pin @main to the reviewed Action commit.
+name: Distribute
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate sample outputs (replace with your build or artifact download)
+        run: |
+          mkdir -p dist/linux dist/windows
+          printf 'linux build\n' > dist/linux/app
+          printf 'windows build\n' > dist/windows/app.exe
+      - uses: Digital-Network-7/DN7-Distribution@main
+        id: release
+        with:
+          server: https://downloads.example.org
+          api-key: ${{ secrets.DN7_DISTRIBUTION_KEY }}
+          version: ${{ github.ref_name }}
+          files: dist/**

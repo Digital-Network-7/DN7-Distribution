@@ -1,0 +1,30 @@
+# Local workstations and build caches
+.DS_Store
+._*
+Thumbs.db
+*.swp
+*.log
+/target/
+node_modules/
+
+# Runtime data and local configuration
+/data/
+/config.toml
+/.local/
+*.local.toml
+*.sqlite3*
+.env
+.env.*
+!.env.example
+*.key
+*.der
+*.crt
+*.pem
+*.p12
+*.pfx
+*.token
+*.secret
+*.local.json
+*.bin
+__pycache__/
+*.pyc

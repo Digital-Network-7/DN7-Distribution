@@ -1,0 +1,32 @@
+name: DN7 Distribution
+description: Publish a complete version to a standalone DN7 Distribution site
+inputs:
+  server:
+    description: HTTPS origin of the distribution server
+    required: true
+  api-key:
+    description: Project key with upload and publish permissions
+    required: true
+  version:
+    description: Immutable version, usually the release tag
+    required: true
+  public-key:
+    description: Optional pinned Ed25519 public key (64 lowercase hex digits)
+    required: false
+  channel:
+    description: Optional channel (preview, stable or none). Defaults to detection from the version.
+    required: false
+  replace-pending:
+    description: Discard this key's unpublished batch if the manifest changed, then retry once
+    required: false
+    default: 'false'
+  files:
+    description: Workspace-relative artifact glob, one pattern per line
+    required: false
+    default: 'dist/**'
+outputs:
+  url:
+    description: Public HTTPS URL of the published version
+runs:
+  using: node24
+  main: action/publish.cjs

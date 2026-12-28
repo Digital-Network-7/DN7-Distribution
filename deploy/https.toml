@@ -1,0 +1,6 @@
+[server]
+listen = "0.0.0.0:8443"
+data_dir = "/var/lib/dn7-distribution/site"
+tls_cert = "fullchain.pem"
+tls_key = "privkey.pem"
+public_origin = "https://downloads.example.org:8443"

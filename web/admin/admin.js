@@ -1,0 +1,855 @@
+'use strict'
+
+const $ = selector => document.querySelector(selector)
+const main = $('main')
+const dialog = $('dialog')
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const date = t => t ? new Date(t * 1000).toLocaleString('zh-CN') : '—'
+function size(n) {
+  const i = Math.min(4, Math.floor(Math.log2(n || 1) / 10))
+  return (n / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + ['B','KiB','MiB','GiB','TiB'][i]
+}
+const paths = {
+  calendar: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM7 2v5M17 2v5M3 10h18M8 15h2M14 15h2',
+  box: 'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+  files: 'M6 2h8l5 5v15H6zM14 2v6h5M9 12h7M9 16h5',
+  network: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18',
+  traffic: 'M2 12h5l3-8 4 16 3-8h5',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  upload: 'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',
+  external: 'M10 5H4v15h15v-6M13 4h7v7m0-7L10 14',
+  exit: 'M11 4H4v16h7M9 12h12m-4-4 4 4-4 4',
+  edit: 'm4 16 12-12 4 4-12 12H4zM13 7l4 4',
+  back: 'M20 12H4m6-6-6 6 6 6',
+  next: 'M4 12h16m-6-6 6 6-6 6',
+  down: 'm6 9 6 6 6-6',
+  refresh: 'M20 5v5h-5M4 19v-5h5M20 10a8 8 0 0 0-14-3M4 14a8 8 0 0 0 14 3',
+  descending: 'M4 6h9M4 11h6M4 16h3M17 5v14m-4-4 4 4 4-4',
+  ascending: 'M4 6h3M4 11h6M4 16h9M17 19V5m-4 4 4-4 4 4',
+  eye: 'M2 12Q12-3 22 12Q12 27 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  eyeOff: 'M3 3l18 18M6 6.5Q4 8 2 12q7 11 15 5.5M10 5q7-1 12 7l-2.5 3.5M9 10q-1 6 5 5',
+  shield: 'M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6',
+  overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  projects: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18',
+  keys: 'M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2zM16.5 7.5h.1',
+  settings: 'M4 7h6m4 0h6M4 17h10m4 0h2M14 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+  user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M5 20a7 6 0 0 1 14 0',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+  check: 'M5 12l4 4L19 6', plus: 'M12 5v14M5 12h14',
+  code: 'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  copy: 'M9 9h11v12H9zM5 16H4V3h11v2',
+}
+const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`
+for (const tab of document.querySelectorAll('[data-tab]')) tab.insertAdjacentHTML('afterbegin',icon(tab.dataset.tab))
+$('.bar a').insertAdjacentHTML('beforeend',icon('external'))
+$('#logout').innerHTML = icon('exit')
+const permissionNames = { upload:'上传', publish:'发布', read:'读取清单', delete:'删除版本' }
+const scope = p => `<bdi>${escapeHtml(p.name)}</bdi> <code>/${escapeHtml(p.slug)}/</code>`
+const errorBox = '<p role="alert" class="danger"></p>'
+
+const titles = { overview: '概览', projects: '项目', keys: 'API Key', settings: '设置' }
+const states = { enabled: '已启用', pending: '待发布', published: '已发布', removed: '已下架',
+  active: '生效中', disabled: '已禁用', revoked: '已撤销', expired: '已过期' }
+const empty = text => `<p class="empty">${text}</p>`
+const buttonIcons = { issue:'plus', new:'plus', copy:'copy', edit:'edit', upload:'upload', keyPage:'keys' }
+const button = (task, text, kind = '', id = '') =>
+  `<button type="button" class="${kind}" data-task="${task}" data-id="${escapeHtml(id)}">${buttonIcons[task] ? icon(buttonIcons[task]) : kind.includes('breadcrumb') ? icon('back') : ''}${escapeHtml(text)}</button>`
+const field = (name, label, value = '', attrs = 'required') =>
+  `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`
+const heading = (title, actions = '') =>
+  `<div class="row page-heading"><h1>${escapeHtml(title)}</h1><div class="actions">${actions}</div></div>`
+const row = (left, right) =>
+  `<div class="row list"><div>${left}</div><div class="actions">${right}</div></div>`
+const quotaBadge = p => p.limit_bytes > 0 && p.used_bytes > p.limit_bytes
+  ? '<span class="badge warning">已超限</span>' : ''
+const badge = status => `<span class="badge ${status}">${states[status]}</span>`
+
+let username, lastProject, current, projects, keys, selected, timer, generation = 0
+const catalogDefaults = { query:'',status:'all',order:'name',desc:false,pageSize:5,page:1 }
+let catalog = {...catalogDefaults}
+function notify(text) {
+  clearTimeout(timer)
+  const output = $('output')
+  output.textContent = text
+  output.hidden = false
+  timer = setTimeout(() => { output.hidden = true }, 4200)
+}
+function error(e) {
+  if (dialog.open) dialog.querySelector('[role=alert]').textContent = e.message
+  else notify(e.message)
+}
+async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
+  const raw = data instanceof File
+  const response = await fetch('/admin/api' + path, {
+    method, headers: { 'X-DN7-Admin': '1', 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
+    body: raw ? data : JSON.stringify(data)
+  })
+  if (!response.ok) {
+    if (response.status === 401 && path !== '/login') login()
+    if (response.status === 403 && path === '/account') throw Error('当前密码不正确')
+    if (response.status===413 && path.endsWith('/storage')) throw Error('上限过低，无法在保留受保护版本和未完成批次的情况下满足此策略')
+    if (response.status===409 && path.endsWith('/storage')) throw Error('项目状态已变化，请重新预览删除清单')
+    if (response.status === 409 && path.endsWith('/discard')) throw Error('批次状态已变更，请刷新版本记录')
+    if (response.status === 409 && path === '/releases') {
+      throw Error('版本号已占用。若有待发布批次，请刷新版本记录，确认无需续传后再丢弃。')
+    }
+    if (response.status === 422 && path === '/settings/proxy') {
+      const reason = (await response.json().catch(()=>({}))).error
+      const errors = {
+        proxy_header:'请输入有效的请求头名称',proxy_network:'请填写 1–128 个有效的 IP 或 CIDR 网络地址，不能信任所有来源' }
+      throw Error(errors[reason] || '请检查代理配置')
+    }
+    const messages = { 401: path === '/login' ? '账号或密码不正确' : '请重新登录',
+      403: '操作受限，请检查站点地址与项目状态', 404: '记录不存在或项目已停用',
+      409: '标识已占用、版本冲突或文件尚未传完', 413: '清单、文件或项目存储超限',
+      422: '请检查输入格式、文件路径与内容', 429: '操作过于频繁，请稍后重试', 507: '存储空间不足' }
+    throw Error(messages[response.status] || '请求失败 · HTTP ' + response.status)
+  }
+  return response.json()
+}
+function form(node, fn) {
+  node.onsubmit = async e => {
+    e.preventDefault()
+    const submit = node.querySelector('[type=submit]')
+    if (submit.disabled) return
+    const feedback = node.querySelector('[role=alert]')
+    if (feedback) feedback.textContent = ''
+    submit.disabled = true
+    try {
+      const data = new FormData(node)
+      await fn(Object.fromEntries(data), data)
+    } catch (e) {
+      if (feedback?.isConnected) feedback.textContent = e.message
+      else error(e)
+    } finally { submit.disabled = false }
+  }
+}
+function close() { dialog.close(); dialog.replaceChildren() }
+dialog.oncancel = e => { e.preventDefault(); close() }
+function modal(title, html, label, fn, destructive = false) {
+  close()
+  dialog.innerHTML = `<h2 id="dialog-title">${escapeHtml(title)}</h2><form>${html}
+    <p role="alert" class="danger"></p><div class="actions">
+    ${button('close', label ? '取消' : '关闭')}
+    ${label ? `<button type="submit" class="${destructive ? 'destructive' : 'primary'}">${label}</button>` : ''}</div></form>`
+  if (fn) form($('dialog form'), fn)
+  else $('dialog form').onsubmit = e => e.preventDefault()
+  dialog.showModal()
+}
+function login() {
+  trends.disconnect()
+  generation++
+  document.title = '管理员登录 · DN7'
+  $('output').hidden = true
+  close()
+  selected = projects = keys = current = null
+  lastProject = username = ''
+  catalog = {...catalogDefaults}
+  document.body.classList.remove('signed-in')
+  $('nav').hidden = $('#identity').hidden = true
+  $('#profile').replaceChildren()
+  $('#profile').removeAttribute('aria-label')
+  main.innerHTML = `<section class="login">
+    <div class="login-brand">
+      <strong><img src="/assets/dn7.svg" width="38" height="38" alt="">DN7 Distribution</strong>
+      <svg viewBox="0 0 480 200" aria-hidden="true"><use href="/assets/directory.svg#stack"/></svg>
+    </div>
+    <form method="post"><h1>管理员登录</h1>
+    ${field('username','账号','','required autocomplete="username" autocapitalize="none" spellcheck="false"')}
+    ${field('password','密码','','required type="password" autocomplete="current-password"')}
+    ${errorBox}<button class="primary" type="submit">登录 ${icon('next')}</button></form></section>`
+  form($('main form'), async data => enter(await api('/login', data)))
+}
+function enter(me) {
+  username = me.username
+  $('#profile').setAttribute('aria-label', username + '，修改账号与密码')
+  $('#profile').innerHTML = `<span class="avatar">${escapeHtml([...username][0].toUpperCase())}</span>
+    <span><bdi>${escapeHtml(username)}</bdi><small>管理员</small></span>`
+  return restorePage()
+}
+
+// Restore navigation, list filters and chart controls only. Never save account or key fields.
+function remember(tab, slug, replace = false) {
+  const previous = history.state
+  const same = previous?.tab === tab && previous.slug === slug
+  const state = { tab, slug, lastProject, catalog:{...catalog}, periods:{...trends.selections} }
+  if (replace || same) history.replaceState(state, '')
+  else history.pushState(state, '')
+  if (!same) window.scrollTo(0, 0)
+}
+
+function restorePage() {
+  const state = history.state
+  const tab = Object.hasOwn(titles, state?.tab) ? state.tab : 'overview'
+  lastProject = state?.lastProject
+  catalog = {...catalogDefaults,...state?.catalog}
+  return show(tab, state?.slug, true)
+}
+
+window.addEventListener('popstate', () => {
+  if (!username) return
+  close()
+  restorePage().catch(error)
+})
+
+async function show(tab, slug, replace = false) {
+  const id = ++generation
+  const requests = { overview: ['/overview'], settings: slug === 'account' ? ['/settings'] : ['/settings','/settings/proxy'],
+    projects: slug ? ['/projects','/releases','/projects/'+encodeURIComponent(slug)+'/pointers'] : ['/projects'], keys: ['/projects','/keys'] }
+  const data = await Promise.all(requests[tab].map(p => api(p)))
+  if (id !== generation) return
+  trends.disconnect()
+  current = tab
+  document.body.classList.add('signed-in')
+  $('nav').hidden = $('#identity').hidden = false
+  for (const el of document.querySelectorAll('[data-tab]'))
+    el.setAttribute('aria-current', el.dataset.tab === tab ? 'page' : 'false')
+
+  if (tab === 'overview') {
+    slug = undefined
+    overview(data[0])
+  } else if (tab === 'settings') {
+    slug = slug === 'account' ? 'account' : undefined
+    settings(data[0], !!slug, data[1])
+  } else {
+    projects = data[0]
+    if (tab === 'keys') slug ||= lastProject
+    selected = projects.find(p => p.slug === slug)
+    if (tab === 'projects') {
+      projectPage(data[1],data[2])
+    } else {
+      keys = data[1]
+      selected ||= projects.find(p => p.enabled) || projects[0]
+      keyPage()
+    }
+    slug = selected?.slug
+    if (slug) lastProject = slug
+  }
+  document.title = $('main h1').textContent + ' · DN7 分发管理'
+  remember(tab,slug,replace)
+}
+const tile = name => `<span class="tile ${name}">${icon(name)}</span>`
+const outside = (url, text) => `<a class="outside" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(text)}${icon('external')}</a>`
+
+function overview(o) {
+  const metrics = [
+    ['projects','项目数',o.projects], ['files','文件数',o.files],
+    ['download','下载次数',o.downloads, '完整文件下载次数'],
+    ['network','独立下载 IP 数',o.unique_ips, '完整下载后按 IP 去重，间隔满 90 天再次下载会重新计数'],
+    ['traffic','下载流量',size(o.traffic)]
+  ]
+  const today = new Date().toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric',month:'long',day:'numeric',weekday:'short'})
+  main.innerHTML = heading(titles.overview, `<time class="today">${icon('calendar')}${today}</time>
+    <button type="button" data-task="reloadOverview" aria-label="刷新概览" title="刷新概览">${icon('refresh')}</button>`) +
+    (o.clock_alert?'<section role="alert" class="warning">系统时间落后于已记录的指针序号超过 1 秒，已暂停签名。请检查服务器时钟。</section>':'')+
+    `<section class="metrics" aria-label="站点统计">${metrics.map(([symbol,label,value,info]) =>
+      `<div class="metric metric-${symbol}" title="${info ? info + ' · 自 ' + date(o.counting_since) + ' 起' : label}"><p>${icon(symbol)}${label}</p><b>${value.toLocaleString('zh-CN')}</b></div>`).join('')}</section>
+    <div class="dashboard"></div><section id="ranking"></section>`
+  trends.mount($('.dashboard'), o.days)
+  trends.ranking($('#ranking'), o)
+}
+
+function projectList() {
+  const state = catalog
+  main.innerHTML = heading(titles.projects,button('new','新建项目','primary')) + `<section class="catalog">
+    <div class="section-head"><h2>全部项目 <span class="count" aria-live="polite"></span></h2>
+      <div class="filters">
+        <label class="search">${icon('search')}<input type="search" placeholder="搜索项目名称或目录" aria-label="搜索项目"></label>
+        <select aria-label="项目状态" id="filter-state">
+          <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option></select>
+        <div class="sort"><select aria-label="排序依据" id="order-by">
+          <option value="name">项目名称</option><option value="updated">更新时间</option><option value="downloads">下载次数</option>
+        </select><button type="button" id="direction"></button></div>
+      </div></div>
+    <div class="project-line captions"><span>项目名称与目录</span><span>版本数</span><span>下载次数</span>
+      <span>更新时间</span><span>状态</span><span>操作</span></div>
+    <div class="results"></div>
+    <div class="pagination">
+      <div><label class="page-size"><select id="page-size" aria-label="每页项目数">${[5,10,20,50].map(n => `<option value="${n}">每页 ${n} 个</option>`).join('')}</select>${icon('down')}</label>
+        <span aria-live="polite"></span></div>
+      <div class="pages" role="group" aria-label="项目分页"></div>
+    </div></section>`
+  const search = $('.catalog input')
+  const filter = $('#filter-state')
+  const order = $('#order-by')
+  const direction = $('#direction')
+  const limit = $('#page-size')
+  search.value = state.query
+  filter.value = state.status
+  order.value = state.order
+  limit.value = state.pageSize
+  const collator = new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
+  function render() {
+    const q = state.query.trim().toLowerCase()
+    const list = projects.filter(p => (state.status === 'all' || !!p.enabled === (state.status === 'enabled')) &&
+      (p.name+' /'+p.slug+'/ '+p.description).toLowerCase().includes(q))
+    list.sort((a,b) => {
+      const byName = collator.compare(a.name,b.name)
+      const diff = state.order === 'name' ? byName : state.order === 'updated' ?
+        a.last_update-b.last_update : a.downloads-b.downloads
+      return (state.desc ? -diff : diff) || byName || collator.compare(a.slug,b.slug)
+    })
+    const pages = Math.max(1, Math.ceil(list.length/state.pageSize))
+    state.page = Math.max(1, Math.min(state.page,pages))
+    const start = (state.page-1)*state.pageSize
+    const pageItems = list.slice(start,start+state.pageSize)
+    const desc = state.desc ? '降序' : '升序'
+    direction.title = '当前按'+order.selectedOptions[0].textContent+desc+'，点击切换'
+    direction.setAttribute('aria-label',state.desc ? '切换为升序' : '切换为降序')
+    direction.innerHTML = icon(state.desc ? 'descending' : 'ascending')
+    $('.catalog .count').textContent = list.length
+    $('.catalog .captions').hidden = !list.length
+    $('.results').innerHTML = pageItems.map(p => `<div class="project-line item">
+      <div class="project-name">${tile('projects')}<div>${button('open',p.name,'title',p.slug)} ${quotaBadge(p)}
+        <p><code>/${escapeHtml(p.slug)}/</code>${p.description ? ' · '+escapeHtml(p.description) : ''}</p></div></div>
+      <span class="versions">${p.versions}</span><span class="total-downloads">${p.downloads.toLocaleString('zh-CN')}</span>
+      <time title="${date(p.last_update)}">${new Date(p.last_update*1000).toLocaleDateString('zh-CN')}</time>
+      ${badge(p.enabled ? 'enabled' : 'disabled')}
+      <div class="actions">${button('keyPage','管理 Key','',p.slug)}${button('open','查看项目','',p.slug)}</div>
+    </div>`).join('') || empty(projects.length ? '没有匹配的项目' : '暂无项目，创建项目后即可上传文件。')
+    $('.pagination').hidden = !list.length
+    $('.pagination span').textContent = `${start+1}–${start+pageItems.length} / ${list.length}`
+    const pageButton = (n,text,label) => `<button type="button" data-page="${n}" aria-label="${label}"
+      ${n===state.page ? 'aria-current="page"' : ''} ${n<1 || n>pages ? 'disabled' : ''}>${text}</button>`
+    const first = Math.max(1,Math.min(state.page-2,pages-4))
+    $('.pages').innerHTML = pageButton(state.page-1,icon('back'),'上一页') +
+      Array.from({length:Math.min(5,pages)},(_,i)=>pageButton(first+i,first+i,'第 '+(first+i)+' 页')).join('') +
+      pageButton(state.page+1,icon('next'),'下一页')
+  }
+  function update(page=1) {
+    state.page = page
+    render()
+    history.replaceState({...history.state,catalog:{...state}},'')
+  }
+  search.oninput = () => { state.query=search.value; update() }
+  filter.onchange = () => { state.status=filter.value; update() }
+  order.onchange = () => { state.order=order.value; state.desc=order.value !== 'name'; update() }
+  direction.onclick = () => { state.desc=!state.desc; update() }
+  limit.onchange = () => { state.pageSize=Number(limit.value); update() }
+  $('.pages').onclick = e => {
+    const b = e.target.closest('button')
+    if (!b || b.disabled || b.hasAttribute('aria-current')) return
+    update(Number(b.dataset.page))
+    $('.catalog .section-head').scrollIntoView({block:'start'})
+  }
+  render()
+}
+
+const channelNames = {stable:'正式版',preview:'预览版',none:'未分类'}
+function channelSelect(value='') {
+  return `<label>版本分类<select name="channel">${value ? '' : '<option value="">按版本号自动判断</option>'}
+    ${Object.entries(channelNames).map(([k,v]) => `<option value="${k}" ${value===k?'selected':''}>${v} · ${k}</option>`).join('')}</select></label>`
+}
+function pointerCards(p,info) {
+  return '<div class="pointer-grid">'+['latest','preview'].map(name=>{
+    const {target,locked}=info[name]
+    const warning=name==='preview' && locked && locked!==target
+    const link='/'+p.slug+'/'+name+'/'
+    return `<section><div class="row"><h2>${icon('box')} ${name} <span class="badge">${locked?'手动':'自动'}</span></h2>
+      ${button('pointer','设置 '+name,'link',name)}</div>
+      <strong>${escapeHtml(target || '暂无版本')}</strong>
+      <p>${target && p.enabled ? outside(link,link) : link}</p>
+      ${warning?`<p class="warning">锁定版本已落后于 latest，当前按 latest 生效</p><p>锁定于 ${escapeHtml(locked)}</p>`:''}</section>`
+  }).join('')+'</div>'
+}
+function projectPage(releases,pointers) {
+  const p = selected
+  if (!p) return projectList()
+  const versions = releases.filter(r => r.project === p.slug)
+  main.innerHTML = button('back','全部项目','link breadcrumb') +
+    heading(p.name, button('edit','编辑项目') + button('keyPage','管理 Key','',p.slug) +
+      (p.enabled ? button('upload','手动发布','primary') : '')) +
+    `<div class="project-meta">${badge(p.enabled ? 'enabled' : 'disabled')}
+      ${p.enabled ? outside('/'+p.slug+'/', '/'+p.slug+'/') : `<code>/${p.slug}/</code>`}
+      <p>${escapeHtml(p.description)}</p></div>
+    ${pointerCards(p,pointers)}
+    <section class="row storage"><div><h2>项目存储 ${quotaBadge(p)}</h2><p>${size(p.used_bytes)} / ${p.limit_bytes?size(p.limit_bytes):'不限'} · ${p.policy==='auto'?'自动删除旧版本':'超限拒绝'}</p></div>
+      ${p.limit_bytes?`<progress value="${p.used_bytes}" max="${p.limit_bytes}" aria-label="项目存储占用"></progress>`:''}
+      ${button('storage','设置上限')}</section>
+    <section class="versions-panel"><div class="section-head"><h2>版本记录 <span class="count">${versions.length}</span></h2></div>
+      ${versions.map(r => row(`<div class="project-name">${tile('box')}<div>
+        <b>${escapeHtml(r.version)}</b><p>${channelNames[r.channel]} · ${r.files} 个文件 · ${size(r.bytes)} · ${date(r.updated)}</p></div></div>`,
+        badge(r.status) + (r.status==='published' ? button('classify','分类','',r.id)+button(r.keep?'unkeep':'keep',r.keep?'取消保留':'保留',r.keep?'primary':'',r.id) : '') + button('detail','文件','',r.id) +
+        (r.status === 'pending' ? button('discard','丢弃批次','danger',r.id) :
+          r.status === 'published' ? button('remove','下架删除','danger',r.id) : ''))
+      ).join('') || empty('暂无版本')}</section>`
+}
+function editProject(p) {
+  modal(p ? '编辑项目' : '新建项目', (p ? '' : field('slug','目录路径','','required maxlength=64 placeholder="例如 my-app" pattern="[a-z0-9][a-z0-9\\-]*" title="小写字母、数字和短横线，不能以短横线开头或结尾"')) +
+    field('description','项目描述',p?.description,'placeholder="选填"') + field('name','项目名称',p?.name) +
+    (p ? `<label><input name="enabled" type="checkbox" ${p.enabled ? 'checked' : ''}> 启用项目</label><p>停用后隐藏目录和下载链接，暂停发布。</p>` : ''),
+    p ? '保存项目' : '创建项目', async data => {
+      if (p) await api('/projects/' + p.slug, { ...data, enabled: !!data.enabled },'PUT')
+      else await api('/projects',data)
+      close()
+      await show(current === 'keys' ? 'keys' : 'projects',p?.slug || data.slug)
+    })
+}
+async function upload() {
+  const project = selected.slug
+  modal('手动发布',`<p class="target">所属项目　${scope(selected)}</p>` + field('version','版本号，例如 v1.0.0') + channelSelect() +
+    field('files','选择文件（可多选）','','type=file multiple') +
+    field('folder','或选择目录（保留内部层级）','','type=file webkitdirectory multiple') +
+    '<p id="progress">文件全部校验成功后才公开。重试请选择相同版本与文件。</p>', '确认发布', async ({version,channel},data) => {
+      const pending = [...data.getAll('files'), ...data.getAll('folder')].filter(f => f.name)
+      if (!pending.length) throw Error('请选择文件或目录')
+      if (!crypto.subtle) throw Error('手动发布需要 HTTPS 或本机回环地址')
+      const progress = $('#progress')
+      const files = [], blobs = new Map()
+      for (const f of pending) {
+        progress.textContent = '正在校验 · ' + f.name
+        if (f.size > 512 * 1024 ** 2) throw Error('浏览器单文件上限 512 MiB，大文件请用 Action 或 API')
+        const path = f.webkitRelativePath?.split('/').slice(1).join('/') || f.name
+        const digest = await crypto.subtle.digest('SHA-256', await f.arrayBuffer())
+        const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('')
+        files.push({ path, bytes: f.size, sha256 })
+        blobs.set(path, f)
+      }
+      if (!progress.isConnected) return
+      const batch = await api('/releases',{ project, version, files, channel:channel || undefined })
+      const base = '/releases/' + batch.id
+      for (const file of batch.files) {
+        if (!progress.isConnected) return
+        if (file.ready) continue
+        progress.textContent = '正在上传 · ' + file.path
+        await api(base + '/files/' + file.id, blobs.get(file.path),'PUT')
+      }
+      if (!progress.isConnected) return
+      progress.textContent = '正在提交版本…'
+      await api(base + '/publish',{})
+      if (!progress.isConnected) return
+      close()
+      await show('projects', project)
+    })
+}
+function keyPage() {
+  main.innerHTML = heading(titles.keys)
+  if (!selected) {
+    main.innerHTML += `<section class="placeholder"><span class="symbol">${icon('projects')}</span>
+      <h2>先创建一个项目</h2><p>每把 Key 只属于一个项目。</p>${button('new','新建项目','primary')}</section>`
+    return
+  }
+  main.insertAdjacentHTML('beforeend', `<div class="key-layout">
+    <section class="picker" aria-labelledby="pick-title">
+      <div class="picker-title"><h2 id="pick-title">选择项目</h2><span class="count">${projects.length}</span></div>
+      <label class="search">${icon('search')}<input type="search" placeholder="搜索项目名称或目录" aria-label="搜索项目"></label>
+      <div id="project-list">${projects.map(x => `<button data-task="selectProject" data-id="${x.slug}"
+        aria-pressed="${x === selected}">${icon('projects')}<span>${scope(x)}${x.enabled ? '' : '<small>已停用</small>'}</span>
+        ${icon('check')}</button>`).join('')}
+      <p hidden id="no-project">没有匹配的项目</p></div>
+      ${button('new','新建项目','create-project')}
+    </section>
+    <div id="key-detail"></div>
+    <section id="select-hint" class="placeholder" hidden><span class="symbol">${icon('projects')}</span>
+      <h2>请选择项目</h2><p>选择搜索结果中的项目，或清空搜索返回当前项目。</p></section>
+  </div>`)
+  $('.search input').oninput = e => {
+    const q = e.target.value.trim().toLocaleLowerCase()
+    const options = document.querySelectorAll('#project-list button')
+    for (const option of options) option.hidden = !option.textContent.toLocaleLowerCase().includes(q)
+    $('#no-project').hidden = [...options].some(b => !b.hidden)
+    const filtered = $('#project-list [aria-pressed=true]').hidden
+    $('#key-detail').hidden = filtered
+    $('#select-hint').hidden = !filtered
+  }
+  keyDetail()
+  const active = $('#project-list [aria-pressed=true]')
+  $('#project-list').scrollTop = active.offsetTop - 4
+}
+
+function selectProject(slug) {
+  const project = projects.find(x => x.slug === slug)
+  if (!project) return
+  selected = project
+  lastProject = slug
+  remember('keys', slug)
+  for (const el of document.querySelectorAll('#project-list button'))
+    el.setAttribute('aria-pressed', String(el.dataset.id === slug))
+  keyDetail()
+}
+
+function keyRow(k) {
+  const state = k.status === 'active' && k.expires && k.expires * 1000 <= Date.now() ? 'expired' : k.status
+  const permissions = k.permissions.split(',').map(p => `<span>${permissionNames[p]}</span>`).join('')
+  return `<div class="key-row">
+    <div class="key-meta">${icon('keys')}<b>${escapeHtml(k.name)}</b>${badge(state)}
+      <code>${escapeHtml(k.prefix)}…</code></div>
+    <div class="permissions">${permissions}</div>
+    <div class="key-foot"><p>最近使用 ${k.used ? date(k.used) : '暂无'} · ${k.expires ? date(k.expires) + ' 到期' : '长期有效'}</p>
+    ${state === 'revoked' ? '' : `<div class="actions">
+      ${state === 'active' ? button('disable','禁用','',k.id) : state === 'disabled' ? button('enable','启用','',k.id) : ''}
+      ${selected.enabled ? button('rotate','轮换','',k.id) : ''}${button('revoke','撤销','danger',k.id)}</div>`}
+    </div></div>`
+}
+
+function keyDetail() {
+  const p = selected
+  lastProject = p.slug
+  $('#key-detail').hidden = false
+  $('#select-hint').hidden = true
+  const list = keys.filter(k => k.project === p.slug)
+  const step = `- name: Publish ${p.slug}
+  uses: Digital-Network-7/DN7-Distribution@main
+  with:
+    server: ${location.protocol === 'https:' ? location.origin : 'https://downloads.example.org'}
+    api-key: \${{ secrets.DN7_DISTRIBUTION_KEY }}
+    version: \${{ github.ref_name }}
+    files: dist/**`
+  $('#key-detail').innerHTML = `<section class="key-panel">
+    <div class="row"><div><h2>${scope(p)}</h2><p>项目密钥 · ${list.length} 把</p></div>
+      ${p.enabled ? button('issue','新建 Key','primary') : badge('disabled')}</div>
+    ${p.enabled ? '' : '<p class="warning">项目已停用，所有 Key 暂停使用。重新启用项目后可继续签发。</p>'}
+    ${list.map(keyRow).join('') || `<div class="placeholder"><span class="symbol">${icon('keys')}</span>
+       <h3>暂无 API Key</h3>${p.enabled ? '<p>为这个项目创建 Key，即可从 GitHub Actions 自动发布。</p>' : ''}</div>`}
+    </section>
+    <section class="workflow">
+      <div class="row"><h2>${icon('code')} GitHub Actions</h2>${button('copy','复制步骤','','step')}</div>
+      <p>在构建仓库中添加 Secret <code>DN7_DISTRIBUTION_KEY</code>，将值设为 <b>${escapeHtml(p.name)}</b> 的 Key。</p>
+      <details><summary>查看工作流步骤</summary><p>请确认 HTTPS 地址，并在 Action 上线后将 @main 换成已审查的提交 SHA。</p>
+      <textarea id="step" readonly aria-label="GitHub Actions 步骤" rows="8">${escapeHtml(step)}</textarea></details>
+    </section>`
+}
+function issue(old) {
+  const target = selected
+  const project = target.slug
+  const permissions = old?.permissions.split(',') || ['upload','publish']
+  modal(old ? '轮换 Key' : '新建 Key', `<p class="target">所属项目　${scope(target)}</p>` + field('name','名称',old ? old.name + ' 2' : '') +
+    field('expires','到期时间（本地时间，留空长期有效）','','type=datetime-local') +
+    `<div class="grid">${Object.entries(permissionNames).map(([k,v]) =>
+      `<label><input type="checkbox" name="permissions" value="${k}" ${permissions.includes(k) ? 'checked' : ''}> ${v}</label>`
+    ).join('')}</div>` + (old ? '<p>更新 GitHub Secret 并确认新 Key 可用后，请撤销旧 Key。</p>' : ''),
+    '生成 Key', async ({name,expires},data) => {
+      const result = await api('/keys', { project, name, expires: expires ? Date.parse(expires) / 1000 : null,
+        permissions: data.getAll('permissions') })
+      modal('请立即保存 Key', `<p class="target">所属项目　${scope(target)}</p>` + '<p>明文仅显示一次。请存入仓库的 DN7_DISTRIBUTION_KEY Secret。</p>' +
+        '<textarea rows="3" id="secret" aria-label="项目密钥" readonly></textarea>' +
+        button('copy','复制 Key','','secret'))
+      $('dialog [data-task=close]').textContent = '已保存'
+      $('#secret').value = result.key
+      await show('keys',project)
+    })
+}
+function accountForm() {
+  const secret = (name, title) => `<div class="password-field">
+    <label for="account-${name}">${title}</label>
+    <div><input id="account-${name}" name="${name}" type="password"
+      ${name === 'current' ? 'required autocomplete="current-password"' : 'autocomplete="new-password"'}>
+      <button type="button" aria-label="显示${title}" aria-controls="account-${name}">${icon('eye')}</button></div>
+  </div>`
+  main.insertAdjacentHTML('beforeend', `<form id="account" method="post"><section>
+    <div class="account-row">
+      <div><h2>${icon('user')} 管理员账号</h2><p>用于登录管理后台，不能含空格。</p></div>
+      ${field('username','登录账号',username,'required autocomplete=username autocapitalize=none spellcheck=false')}
+    </div>
+    <div class="account-row">
+      <div><h2>${icon('keys')} 更改密码 <span class="count">选填</span></h2>
+        <p>留空则保留原密码。<br>新密码长度为 12–256 字节。</p></div>
+      <div class="grid">${secret('password','新密码')}${secret('confirm','确认新密码')}</div>
+    </div>
+    <div class="account-row">
+      <div><h2>${icon('shield')} 验证身份</h2><p>保存前请先验证当前密码。</p></div>
+      ${secret('current','当前密码')}
+    </div>
+    ${errorBox}
+    <div class="save"><p>保存后，所有设备都需要重新登录。</p><button type="submit" class="primary">保存并重新登录</button></div>
+  </section></form>`)
+  for (const toggle of document.querySelectorAll('#account .password-field button')) {
+    const input = document.getElementById(toggle.getAttribute('aria-controls'))
+    toggle.onclick = () => {
+      const reveal = input.type === 'password'
+      input.type = reveal ? 'text' : 'password'
+      toggle.setAttribute('aria-label', (reveal ? '隐藏' : '显示') + input.labels[0].textContent)
+      toggle.innerHTML = icon(reveal ? 'eyeOff' : 'eye')
+    }
+  }
+  form($('#account'),async ({ username: name, current, password, confirm }) => {
+    if (name.length === 0 || [...name].length > 64 || /\s/u.test(name))
+      throw Error('账号长度为 1–64 个字符，不能含空格')
+    if (password !== confirm) throw Error('两次输入的新密码不一致')
+    if (!password && name === username) throw Error('请先修改账号或填写新密码')
+    const bytes = new TextEncoder().encode(password).length
+    if (password && (bytes < 12 || bytes > 256)) throw Error('新密码长度应为 12–256 字节')
+    await api('/account',{ username:name, current, password:password || undefined },'PUT')
+    history.replaceState(null,'')
+    login()
+    $('.login [name=username]').value = name
+    notify('账号信息已更新，请重新登录')
+  })
+}
+
+function settings(s, account, proxy) {
+  main.innerHTML = heading(titles.settings) + `<div class="tabs">
+    <button data-task="site" aria-pressed="${!account}">${icon('settings')}站点设置</button>
+    <button data-task="account" aria-pressed="${account}">${icon('user')}账号与密码</button>
+  </div>`
+  if (account) return accountForm()
+  const limits = {
+    max_connections: '全站并发', mbps: '全站带宽',
+    per_ip: '单 IP 并发', ip_mbps: '单 IP 带宽',
+    connection_mbps: '单连接带宽'
+  }
+  const card = (id,symbol,title,body) => `<details id="${id}-card" ${id === 'site' ? 'open' : ''}>
+    <summary>${icon(symbol)}<span>${title}</span><span class="card-status"></span>${icon('down')}</summary>
+    <form method="post">${body}${errorBox}
+      <div class="save"><button type="submit" class="primary">${icon('check')}保存${title}</button></div>
+    </form></details>`
+  const siteFields = `<div class="grid">${field('title','站点名称',s.title)}
+    ${field('footer','页脚',s.footer,'')}${field('github','GitHub 地址',s.github,'required type=url')}
+    ${field('logo','Logo 地址（留空使用默认图标）',s.logo,'type=url')}</div>`
+  const limitFields = `<div class="grid limits">
+    ${Object.entries(limits).map(([k,label]) => {
+      const bandwidth = k.endsWith('mbps')
+      return `<label>${label}<span class="limit-field">
+        <input name="${k}" value="${s[k]}" required type="number" min="${bandwidth ? 0 : 1}" max="${bandwidth ? 1000000 : 10000}">
+        <span>${bandwidth ? 'Mbps' : '个'}</span></span></label>`
+    }).join('')}</div>`
+  const proxyFields = `<div id="proxy-addresses">
+    <div class="ip-head"><b>当前请求</b><button type="button" class="link">${icon('refresh')}重新检测</button></div>
+    <div aria-live="polite" aria-atomic="true">
+      <dl><div><dt>识别到的客户端 IP</dt><dd>—</dd></div><div><dt>直连 IP</dt><dd>—</dd></div></dl>
+      <p>正在检测…</p>
+    </div></div>
+    <label class="proxy-toggle"><input type="checkbox" name="enabled">启用可信代理</label>
+    <p class="proxy-note">检测使用已保存的配置。无法识别时使用直连 IP，下载站仍可访问。</p>
+    <fieldset><div class="grid">
+      <div><label>可信代理 IP 或网段<textarea name="trusted_proxies" rows="4" spellcheck="false"
+        required placeholder="127.0.0.1&#10;::1&#10;192.168.1.0/24"></textarea></label>
+        <small>每行一个 IPv4、IPv6 地址或 CIDR 网段。</small></div>
+      <div><label>客户端 IP 请求头<select name="real_ip_header">
+        <option>X-Real-IP</option><option>X-Forwarded-For</option><option>CF-Connecting-IP</option>
+        <option value="custom">自定义请求头</option></select></label>
+        <label class="custom-header">自定义请求头<input name="custom" maxlength="80" placeholder="例如 X-Client-IP"></label>
+        <small class="proxy-help"></small></div>
+    </div></fieldset>`
+  main.insertAdjacentHTML('beforeend', `<div id="settings">
+    ${card('site','external','下载站',siteFields)}
+    ${card('proxy','network','可信代理',proxyFields)}
+    ${card('limits','download','下载限制',limitFields)}
+  </div>`)
+  const summary = () => {
+    const rate = value => value ? value+' Mbps' : '不限速'
+    $('#limits-card .card-status').textContent = '全站 '+rate(s.mbps)+' · 单 IP '+rate(s.ip_mbps)
+  }
+  summary()
+  for (const id of ['site','limits']) {
+    form($('#'+id+'-card form'), async data => {
+      if (id === 'limits') for (const k in limits) data[k] = Number(data[k])
+      await api('/settings',{card:id,...data},'PATCH')
+      Object.assign(s,data)
+      if (!$('#settings')) return
+      summary()
+      notify(id === 'limits' ? '下载限制已保存' : '下载站已保存')
+    })
+  }
+  proxyForm(proxy)
+}
+
+function proxyForm(proxy) {
+  const card = $('#proxy-card')
+  const node = card.querySelector('form')
+  const {enabled, real_ip_header, custom, trusted_proxies} = node.elements
+  const addresses = node.querySelector('#proxy-addresses')
+  const [client,direct] = addresses.querySelectorAll('dd')
+  const reason = addresses.querySelector('p')
+  const refresh = addresses.querySelector('button')
+  const sources = {
+    disabled:'可信代理未启用', untrusted:'直连 IP 不在可信代理名单中',
+    missing:'未收到代理请求头', invalid:'代理请求头格式无效',
+    forwarded:'已采用代理请求头', unavailable:'代理配置暂不可用'
+  }
+  let request = 0
+  async function inspect() {
+    const id = ++request
+    refresh.disabled = true
+    reason.textContent = '正在检测…'
+    reason.className = ''
+    client.textContent = direct.textContent = '—'
+    try {
+      const result = await api('/settings/proxy/status')
+      if (id !== request) return
+      client.textContent = result.client_ip
+      direct.textContent = result.direct_ip
+      reason.textContent = sources[result.source] || '使用直连 IP'
+      reason.className = result.source === 'forwarded' ? 'forwarded' : ''
+    } catch (e) {
+      if (id === request) reason.textContent = '检测失败，'+e.message
+    } finally {
+      if (id === request) refresh.disabled = false
+    }
+  }
+  refresh.onclick = inspect
+  card.ontoggle = () => { if (card.open) inspect() }
+  function update() {
+    node.querySelector('fieldset').disabled = !enabled.checked
+    custom.required = real_ip_header.value === 'custom'
+    custom.parentElement.hidden = !custom.required
+    node.querySelector('.proxy-help').textContent = real_ip_header.value === 'X-Forwarded-For'
+      ? '从右向左跳过可信代理，使用第一个不在名单中的 IP。'
+      : '请让代理覆盖此请求头，仅传入一个客户端 IP。'
+  }
+  function load(values) {
+    enabled.checked = values.enabled
+    real_ip_header.value = values.real_ip_header
+    if (!real_ip_header.value) real_ip_header.value='custom'
+    custom.value = real_ip_header.value === 'custom' ? values.real_ip_header : ''
+    trusted_proxies.value = values.trusted_proxies.join('\n')
+    update()
+  }
+  function status() {
+    card.querySelector('.card-status').innerHTML = proxy.enabled ? badge('enabled') : '<span class="badge">未启用</span>'
+  }
+  enabled.onchange = real_ip_header.onchange = update
+  load(proxy)
+  status()
+  form(node, async () => {
+    const values = enabled.checked ? {
+      enabled: true,
+      trusted_proxies: trusted_proxies.value.split(/[\n,，]/).map(v=>v.trim()).filter(Boolean),
+      real_ip_header: real_ip_header.value === 'custom' ? custom.value.trim() : real_ip_header.value
+    } : {...proxy,enabled:false}
+    proxy = await api('/settings/proxy',values,'PUT')
+    status()
+    notify('可信代理已保存')
+    if (card.isConnected && card.open) await inspect()
+  })
+}
+async function action(task,id) {
+  switch (task) {
+    case 'close': return close()
+    case 'new': return editProject()
+    case 'keep': case 'unkeep': {
+      const slug=selected.slug
+      await api('/releases/'+id+'/keep',{keep:task==='keep'},'PUT')
+      if(selected?.slug===slug) await show('projects',slug)
+      return
+    }
+    case 'storage': {
+      const p=selected, url='/projects/'+p.slug+'/storage'
+      modal('项目存储',`<p>已占用 ${size(p.used_bytes)}，包含未完成批次声明的大小。</p>
+        <label>存储上限（0 为不限）<span class="limit-field"><input name="limit" type="number" required min="0" step="any"
+        value="${p.limit_bytes/1048576}"><span>MiB</span></span></label>
+        <label>超限策略<select name="policy"><option value="reject">超限拒绝</option><option value="auto" ${p.policy==='auto'?'selected':''}>自动删除旧版本</option></select></label>
+        <p>自动删除会保护指针目标、手动锁定和保留的版本，以及最近发布的一个版本。</p>`,
+        '预览变更',async ({limit,policy})=>{
+          const data={limit_bytes:Math.ceil(Number(limit)*1048576),policy}
+          const {confirm,remove}=await api(url,data,'PUT')
+          if(p!==selected || !dialog.open) return
+          const over=policy==='reject' && data.limit_bytes>0 && p.used_bytes>data.limit_bytes
+          modal('确认存储策略',`<p>${data.limit_bytes?size(data.limit_bytes):'不限'} · ${policy==='auto'?'自动删除旧版本':'超限拒绝'}</p>`+
+            (over?'<p class="warning">当前用量已超限，现有文件保留。用量降至上限以内前将拒绝新发布。</p>':'')+
+            (remove.length?`<p class="danger">将永久删除以下版本，版本号无法复用。</p>`+
+            remove.map(v=>`<p class="target">${escapeHtml(v.version)} · ${size(v.bytes)}</p>`).join(''):'<p>本次不会删除版本。</p>'),
+            remove.length?'确认删除并保存':'保存策略',async ()=>{
+              await api(url,{...data,confirm},'PUT')
+              close()
+              await show('projects',p.slug)
+            },Boolean(remove.length))
+        })
+      return
+    }
+    case 'pointer': {
+      const p=selected
+      const url='/projects/'+p.slug+'/pointers'
+      const {choices,locked}=(await api(url))[id]
+      if(p!==selected) return
+      modal('设置 '+id,`<label>指向版本<select name="version"><option value="">自动选择</option>
+        ${choices.map(v=>`<option ${v===locked?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select></label>
+        <p>${id==='latest'?'仅正式版可选。':'可选正式版和预览版，实际生效版本不会低于 latest。'}仅列出符合 SemVer 的版本。</p>`,
+        '保存指针',async ({version})=>{
+          await api(url+'/'+id,{version:version||null},'PUT')
+          close()
+          await show('projects',p.slug)
+        })
+      return
+    }
+    case 'reloadOverview': return show('overview', undefined, true)
+    case 'edit': return editProject(selected)
+    case 'open': case 'back': return show('projects', id)
+    case 'site': return show('settings')
+    case 'account': return show('settings','account')
+    case 'selectProject': return selectProject(id)
+    case 'keyPage': return show('keys',id)
+    case 'issue': return issue()
+    case 'rotate': return issue(keys.find(k => k.id === id))
+    case 'copy': {
+      const input = document.getElementById(id)
+      try { await navigator.clipboard.writeText(input.value) }
+      catch {
+        const details = input.closest('details')
+        if (details) details.open = true
+        input.select()
+        throw Error('已选中，请手动复制')
+      }
+      if (dialog.open) $('dialog [role=alert]').textContent = '已复制'
+      else notify('已复制')
+      return
+    }
+    case 'revoke': {
+      const key = keys.find(k => k.id === id && k.project === selected.slug)
+      if (!key) return
+      return modal('撤销 API Key', `<p class="target">${scope(selected)}</p>
+        <p><b>${escapeHtml(key.name)}</b> · <code>${escapeHtml(key.prefix)}…</code></p>
+        <p>撤销后，使用这把 Key 的自动发布任务将立即失效。此操作无法撤销。</p>`,
+        '确认撤销', async () => {
+          await api('/keys/' + id, {action:'revoke'})
+          close()
+          await show('keys',key.project)
+        }, true)
+    }
+    case 'disable': case 'enable':
+      await api('/keys/' + id, {action:task})
+      if (current === 'keys') return show('keys',selected.slug)
+      return
+    case 'upload': return upload()
+    case 'classify': case 'detail': case 'discard': case 'remove': {
+      const page = generation
+      const r = await api('/releases/' + id)
+      if (page !== generation) return
+      const path = '/' + r.project + '/' + r.version + '/'
+      if (task === 'classify') {
+        return modal('修改版本分类',`<p class="target">${escapeHtml(path)}</p>`+channelSelect(r.channel),'保存分类',async data=>{
+          await api('/releases/'+id+'/channel',data,'PUT')
+          close()
+          await show('projects',r.project)
+        })
+      }
+      if (task === 'discard') {
+        if (r.status !== 'pending') return show('projects',r.project)
+        return modal('丢弃待发布批次', `<p class="target"><code>${escapeHtml(path)}</code></p>
+          <p>将清除本批次已上传的文件，立即释放版本号。正在上传的任务将无法继续。</p>`,
+          '确认丢弃', async () => {
+            await api('/releases/' + id + '/discard',{})
+            close()
+            await show('projects',r.project)
+          }, true)
+      }
+      if (task === 'remove') {
+        return modal('下架并删除版本', `<p class="target"><code>${escapeHtml(path)}</code></p>
+          <p>此版本包含 ${r.files.length} 个文件。确认后，下载链接将立即失效，版本号无法复用。</p>`,
+          '确认下架删除', async () => {
+            await api('/releases/' + id,undefined,'DELETE')
+            close()
+            await show('projects',r.project)
+          }, true)
+      }
+      const directory = selected.enabled && r.status === 'published' ? outside(path,'打开下载目录') : ''
+      modal(r.version, directory + r.files.map(f => `<div class="list"><b>${escapeHtml(f.path)}</b>
+        <p>${size(f.bytes)} · ${f.ready ? '已接收' : '未存储'} · SHA-256</p><code>${escapeHtml(f.sha256)}</code></div>`).join(''))
+      return
+    }
+  }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('button')
+  if (b?.dataset.tab) show(b.dataset.tab).catch(error)
+  if (b?.dataset.task) action(b.dataset.task,b.dataset.id).catch(error)
+})
+$('#logout').onclick = async () => {
+  try {
+    await api('/logout',{})
+    history.replaceState(null,'')
+    login()
+  } catch (e) { error(e) }
+}
+api('/me').then(enter).catch(e => { if (!$('.login')) error(e) })
