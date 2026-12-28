@@ -9,8 +9,8 @@ A self-contained software download site with an embedded admin console, project-
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. For example, on x86_64 run
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.0-linux-x86_64
-./dn7-distribution-v0.1.0-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.1-linux-x86_64
+./dn7-distribution-v0.1.1-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.

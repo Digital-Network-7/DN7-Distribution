@@ -191,7 +191,11 @@ const LOCAL: &str = "[server]\nlisten = '127.0.0.1:0'\n";
 fn direct_run_initializes_once_and_reuses_the_executable_directory() {
     let install = Site::empty();
     let unrelated = Site::empty();
-    let bin = install.0.join("dn7-distribution-v0.1.0-linux-x86_64");
+    let bin = install.0.join(format!(
+        "dn7-distribution-v{}-linux-{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH
+    ));
     fs::copy(BIN, &bin).unwrap();
     let config = install.0.join("config.toml");
     fs::write(&config, LOCAL).unwrap();

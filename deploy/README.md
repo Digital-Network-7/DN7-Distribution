@@ -20,6 +20,12 @@
 - 未启用、直连来源不在名单内或请求头缺失、无效时，使用直连 IP。这可能使多个访客共享独立 IP 计数、单 IP 带宽、并发和登录频率限制。
 - 首次保存前，沿用 TOML 的 `trusted_proxy` 和 `X-Real-IP`。未配置时默认关闭。后台保存的规则写入数据目录的 `trusted-proxy.json`。磁盘快照包含该文件，迁移主机时请重新核对代理地址。
 
+## 服务器版本来源
+
+服务器安装、升级和回退只使用本项目 [GitHub Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 已发布的 Linux 可执行文件。按指定标签和服务器的 `uname -m` 选择 `x86_64` 或 `aarch64`，用发布说明中的 SHA-256 校验下载文件。附件缺失或摘要不符时停止部署。
+
+容器部署时将校验通过的原文件复制进镜像，切换前确认镜像内程序的 SHA-256 与发布说明一致。记录版本标签、架构和摘要。分支构建和临时 CI 产物仅用于测试。
+
 ## Linux 服务
 
 准备无登录权限的 `dn7` 用户和组。将二进制安装为 `/usr/local/bin/dn7-distribution`，将选定的配置放入 `/etc/dn7/site.toml`。限制私钥和数据目录的读写权限。以 root 完成以下首次安装步骤。
@@ -35,9 +41,9 @@ systemctl enable --now dn7-distribution
 
 访问 HTTPS 的 `/healthz` 和 `/admin/`。nginx 模式先执行 `nginx -t` 验证配置。上游读超时需覆盖最大批次的落盘与重新校验时间。
 
-## 容器
+## 本地容器测试
 
-在仓库根目录构建。容器进程使用 UID/GID 10001，命名卷挂载到 `/data`。默认容器配置用于本机公开目录冒烟测试，桥接网络访问后台和 API 需要配置 TLS 或可信代理。
+在仓库根目录构建测试镜像。容器进程使用 UID/GID 10001，命名卷挂载到 `/data`。默认容器配置用于本机公开目录冒烟测试，桥接网络访问后台和 API 需要配置 TLS 或可信代理。
 
 ```sh
 docker build -t dn7-distribution:local .
