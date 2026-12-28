@@ -108,6 +108,11 @@ module.exports = async (browser, origin, password) => {
   }
   await span(counts,7)
   assert.deepEqual(await counts.locator('tbody tr').first().locator('td').allTextContents(),['暂无记录','暂无记录'])
+  // Wait for the chart's initial ResizeObserver draw before moving its cursor.
+  await counts.locator('.plot').evaluate(plot => new Promise(resolve => {
+    const ready = new ResizeObserver(() => { ready.disconnect(); resolve() })
+    ready.observe(plot)
+  }))
   await counts.locator('.plot').focus()
   await p.keyboard.press('ArrowLeft')
   assert.match(await counts.locator('.cursor').textContent(), /暂无记录/)
@@ -149,6 +154,10 @@ module.exports = async (browser, origin, password) => {
   assert.equal(await choose('demo').getAttribute('aria-pressed'), 'true')
   await click('新建 Key')
   assert.ok((await p.locator('dialog').textContent()).includes('/demo/'))
+  const classifier = p.getByRole('checkbox', {name:'修改版本分类', exact:true})
+  assert.equal(await classifier.count(), 1)
+  assert.equal(await classifier.isChecked(), false)
+  await classifier.check()
   await fill('name', 'CI')
   await click('生成 Key')
   const token = await p.locator('#secret').inputValue()
@@ -156,6 +165,7 @@ module.exports = async (browser, origin, password) => {
   assert.ok((await p.locator('#step').inputValue()).includes('${{ secrets.DN7_DISTRIBUTION_KEY }}'))
   assert.ok(!await p.evaluate(secret => JSON.stringify(history.state).includes(secret), token))
   await click('已保存')
+  await p.locator('#key-detail .permissions').getByText('修改版本分类', {exact:true}).waitFor()
   assert.ok(!(await p.content()).includes(token))
   await click('撤销')
   await p.getByRole('dialog').getByText('CI',{exact:true}).waitFor()

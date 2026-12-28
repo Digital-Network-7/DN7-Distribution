@@ -66,6 +66,8 @@ cp -n config.example.toml config.toml
 
 ### 版本通道与签名
 
+测试通过后可直接将预览版转为正式版。为该项目单独签发有「修改版本分类」权限的 Key，调用 [版本分类接口](API.md#修改已发布版本的分类) 并指定 `stable`，无需重新上传或发布。此权限默认不勾选。
+
 项目页可以管理版本分类、锁定 `latest` 和 `preview`、保留版本、预览存储清理。Action 可选传 `channel` 和 `public-key`，发布后自动验签。下载端使用 `verify --public-key` 校验镜像时，需通过可信渠道取得完整的公钥集文件。详见[发布接口](API.md)与[镜像校验说明](deploy/README.md#签名和镜像校验)。
 
 ## 验收

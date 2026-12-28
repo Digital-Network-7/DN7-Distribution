@@ -9,6 +9,7 @@
 | `PUT /releases/{id}/files/{file_id}` | 发起者、upload | 原始字节流，长度和 SHA-256 均匹配后返回 `{"ready":true}` |
 | `POST /releases/{id}/publish` | 发起者、publish | 提交全部文件，返回完整批次及相对目录 `url` |
 | `POST /releases/{id}/discard` | 发起者、upload | 丢弃待发布批次，立即释放版本号。`cleanup_pending` 为真时用 `cleanup` 回收残留文件 |
+| `PUT /versions/{version}/channel` | classify | [修改已发布版本的分类](#修改已发布版本的分类)，返回是否变更和两个指针的目标 |
 | `GET /releases` | read | 项目内版本数组，含状态、文件数、总字节和时间 |
 | `DELETE /releases/{id}` | delete | 仅下架已发布版本，永久保留版本号。待发布返回 409。后台异步回收，残留文件可通过 [cleanup](deploy/README.md) 清理 |
 
@@ -52,6 +53,30 @@
 ## 版本分类
 
 创建批次或使用 Action 时可传 `channel`，取值为 `stable`、`preview` 或 `none`。省略时只看版本号，按 `- . _ +` 拆分。任一片段以 alpha、beta、rc、pre、preview、dev、nightly、canary 或 snapshot 开头（忽略大小写）即为 preview，其余为 stable。管理员可修改已发布版本的分类，重试发布不会覆盖后台修改。
+
+### 修改已发布版本的分类
+
+在「管理 Key」中新建或轮换 Key，勾选「修改版本分类」（`classify`）。可以只授予这一项。它允许调整本项目内任何已发布的版本，包含由管理员或其他 Key 发布的版本。默认的上传和发布权限不包含此能力。
+
+例如，测试通过后将已发布的 `v1.2.0` 从预览版转为正式版。在 CI 中把授权 Key 存入密钥变量 `DN7_CLASSIFY_KEY`，并替换示例域名。
+
+```sh
+curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2.0/channel' \
+  -H "Authorization: Bearer ${DN7_CLASSIFY_KEY}" \
+  -H 'Content-Type: application/json' \
+  --data '{"channel":"stable"}'
+```
+
+版本号按原文匹配，`v1.2.0` 和 `1.2.0` 是两个版本。请求体只接受 `channel`，可填 `stable`、`preview` 或 `none`。无需项目名、批次 ID 或文件。操作保留版本号、制品及发布时间，更改分类时自动重签清单和指针。签名失败会回滚。
+
+如果没有更高版本或手动锁定，成功响应示例如下。
+
+```json
+{"ok":true,"version":"v1.2.0","channel":"stable","changed":true,"latest":"v1.2.0","preview":"v1.2.0"}
+```
+
+`latest` 与 `preview` 返回按现有规则计算的目标，无目标时为 `null`。重复设置相同分类返回 `changed: false`，不会重复签名或写入操作记录。Key 无效返回 401，未授权返回 403，项目内无此版本返回 404，待发布或已下架返回 409，非法分类返回 422。
+
 ## 固定地址
 
 `/<项目>/latest/` 与 `/<项目>/preview/` 及其下的文件、目录和清单路径都返回不缓存的 302。跳转只替换版本段，保留路径编码、末尾斜杠和查询参数。latest 选最高正式版，preview 选最高正式版或预览版。去掉可选前缀 v 按 SemVer 排序，构建元数据不影响优先级。未分类和无法解析的版本不参与。无目标返回 404。版本号不能为 `latest`、`preview`，也不能以 `latest.` 或 `preview.` 开头。以上判断忽略大小写。

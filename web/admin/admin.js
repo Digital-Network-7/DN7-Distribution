@@ -44,7 +44,7 @@ const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${pat
 for (const tab of document.querySelectorAll('[data-tab]')) tab.insertAdjacentHTML('afterbegin',icon(tab.dataset.tab))
 $('.bar a').insertAdjacentHTML('beforeend',icon('external'))
 $('#logout').innerHTML = icon('exit')
-const permissionNames = { upload:'上传', publish:'发布', read:'读取清单', delete:'删除版本' }
+const permissionNames = { upload:'上传', publish:'发布', read:'读取清单', delete:'删除版本', classify:'修改版本分类' }
 const scope = p => `<bdi>${escapeHtml(p.name)}</bdi> <code>/${escapeHtml(p.slug)}/</code>`
 const errorBox = '<p role="alert" class="danger"></p>'
 
@@ -518,7 +518,8 @@ function issue(old) {
     field('expires','到期时间（本地时间，留空长期有效）','','type=datetime-local') +
     `<div class="grid">${Object.entries(permissionNames).map(([k,v]) =>
       `<label><input type="checkbox" name="permissions" value="${k}" ${permissions.includes(k) ? 'checked' : ''}> ${v}</label>`
-    ).join('')}</div>` + (old ? '<p>更新 GitHub Secret 并确认新 Key 可用后，请撤销旧 Key。</p>' : ''),
+    ).join('')}</div>
+    <p>“修改版本分类”可调整本项目所有已发布版本，可能改变 latest 和 preview 的下载目标。</p>` + (old ? '<p>更新 GitHub Secret 并确认新 Key 可用后，请撤销旧 Key。</p>' : ''),
     '生成 Key', async ({name,expires},data) => {
       const result = await api('/keys', { project, name, expires: expires ? Date.parse(expires) / 1000 : null,
         permissions: data.getAll('permissions') })

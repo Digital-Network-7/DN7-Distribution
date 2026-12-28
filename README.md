@@ -52,6 +52,8 @@ Create a project key with upload and publish permissions. Save the one-time valu
 
 Projects have stable, preview and unclassified releases. The optional Action input `channel` overrides automatic classification. The Action verifies the signed manifest against local build hashes and accepts a pinned Ed25519 `public-key`. For mirror verification, pass the entire trusted key set from `/.well-known/dn7-distribution.json` to `verify --public-key`. Obtain the key set through a trusted channel. See [signed metadata](API.md) and [operations](deploy/README.md).
 
+To promote an existing preview without rebuilding, issue a project key with 修改版本分类 (`classify`) and send `{"channel":"stable"}` to `PUT /api/v1/versions/{version}/channel`. The permission is off by default. See the [API example](API.md#修改已发布版本的分类).
+
 See the [sample tag workflow](deploy/example-workflow.yml). The Node 24 Action streams files to HTTPS, strips the common fixed directory prefix, and outputs `steps.release.outputs.url` only after publication. Retry with the same key, version and content. For non-reproducible builds, set `replace-pending: true` under `with` to discard a changed, unpublished batch owned by this key and retry once. Serialize jobs for each version. After key rotation, an administrator can use 项目 → 版本记录 → 丢弃批次 to free an unpublished version. Rotate by issuing a second key, replacing the repository secret and revoking the first key.
 
 ## Operations
