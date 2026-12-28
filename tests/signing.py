@@ -40,7 +40,19 @@ def exercise(d):
         s.call(v+'/channel',{'channel':'preview'},'PUT')
         assert sig!=read('1.0.0/manifest.json.sig')
         s.call('/app/latest.json',expect=404)
-        s.call(v+'/channel',{'channel':'stable'},'PUT')
+        editor=s.issue('app',permissions=['classify'])['key']
+        endpoint='/api/v1/versions/1.0.0/channel'
+        before=read('preview.json')
+        keyfile.rename(data/'hold')
+        try:
+            s.call(endpoint,{'channel':'stable'},'PUT',key=editor,expect=500)
+            assert s.call(v)['channel']=='preview'
+            assert read('1.0.0/manifest.json')['channel']=='preview'
+            assert read('preview.json')==before
+            s.call('/app/latest.json',expect=404)
+        finally:
+            (data/'hold').rename(keyfile)
+        assert s.call(endpoint,{'channel':'stable'},'PUT',key=editor)['latest']=='1.0.0'
         mirror=d/'mirror'
         def get(path):
             conn=http.client.HTTPConnection(s.host)

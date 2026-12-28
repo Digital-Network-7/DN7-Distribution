@@ -166,9 +166,12 @@ async fn create_key(
     if !text(&v.name, 100)
         || v.expires.is_some_and(|t| t <= now())
         || perms.is_empty()
-        || perms
-            .iter()
-            .any(|p| !matches!(p.as_str(), "upload" | "publish" | "read" | "delete"))
+        || perms.iter().any(|p| {
+            !matches!(
+                p.as_str(),
+                "upload" | "publish" | "read" | "delete" | "classify"
+            )
+        })
     {
         return Err(BAD);
     }

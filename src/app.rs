@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderValue, header},
     middleware::{self, Next},
     response::Response,
-    routing::get,
+    routing::{get, put},
 };
 use axum_server::{
     accept::Accept,
@@ -125,7 +125,12 @@ fn router(s: Site) -> Router {
         .nest("/admin/api", management)
         .nest(
             "/api/v1",
-            releases::routes().layer(Extension(auth::Mode::Api)),
+            releases::routes()
+                .route(
+                    "/versions/{version}/channel",
+                    put(crate::versions::classify),
+                )
+                .layer(Extension(auth::Mode::Api)),
         )
         .fallback(public::browse)
         .route(

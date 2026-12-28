@@ -40,28 +40,66 @@ pub struct Classification {
 }
 pub async fn classify(
     State(s): State<Site>,
-    Path(id): Path<String>,
+    actor: crate::auth::Actor,
+    Path(selector): Path<String>,
     Json(input): Json<Classification>,
 ) -> Reply {
-    valid_channel(&input.channel)?;
-    s.catalog_change(|db| {
-        if db.execute(
-            "UPDATE releases SET channel=? WHERE id=? AND status='published'",
-            params![input.channel, id],
-        )? != 1
-        {
+    let (changed, response) = s.db(|db| {
+        let grant = actor.grant(db)?;
+        grant.require("classify")?;
+        valid_channel(&input.channel)?;
+
+        // The admin route takes a release ID. A project key only accepts a
+        // version string, scoped to the project from its grant.
+        let id: String = match &grant.project {
+            Some(project) => db.query_row(
+                "SELECT id FROM releases WHERE project=? AND version=?",
+                params![project, selector],
+                |row| row.get(0),
+            )?,
+            None => selector,
+        };
+        let (project, version, status, current): (String, String, String, String) = db.query_row(
+            "SELECT project,version,status,channel FROM releases WHERE id=?",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        if status != "published" {
             return Err(CONFLICT);
         }
-        refresh_release(db, &s.store.root, &id, true)?;
-        event(
-            db,
-            "admin",
-            "channel_changed",
-            &format!("{id}/{}", input.channel),
-        )?;
-        Ok(Json(json!({"ok":true})))
-    })
+        let changed = current != input.channel;
+        if changed {
+            db.execute(
+                "UPDATE releases SET channel=? WHERE id=?",
+                params![input.channel, id],
+            )?;
+            refresh_release(db, &s.store.root, &id, true)?;
+            event(
+                db,
+                &grant.owner,
+                "channel_changed",
+                &format!("{project}/{version}/{}", input.channel),
+            )?;
+        }
+        let target = |name: &str| {
+            db.query_row(
+                "SELECT target FROM pointers WHERE project=? AND name=?",
+                params![project, name],
+                |row| row.get::<_, Option<String>>(0),
+            )
+        };
+        let response = json!({
+            "ok": true, "version": version, "channel": input.channel, "changed": changed,
+            "latest": target("latest")?, "preview": target("preview")?,
+        });
+        Ok((changed, response))
+    })?;
+    if changed {
+        s.refresh_catalog()?;
+    }
+    Ok(Json(response))
 }
+
 pub fn semver(v: &str) -> Option<semver::Version> {
     semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok()
 }

@@ -1,5 +1,7 @@
 """Channel, pointer, quota and signature behavior on disposable databases."""
+import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from workflow import running, cli, manifest, PASSWORD
 
@@ -87,7 +89,59 @@ def scenario(d):
         s.call('/demo/preview/beta.zip',expect=404)
         s.call('/admin/api/projects/demo',{'name':'demo','enabled':True},'PUT')
 
-        import time
+        # A classify-only key can change an existing release, never another project.
+        publisher=project('promote')
+        publish('v0.9.0',owner=publisher)
+        release=publish('v1.0.0','preview',publisher)
+        def change(version,channel,token,expect=200):
+            return s.call('/api/v1/versions/'+version+'/channel',{'channel':channel},'PUT',expect,key=token)
+        change('v1.0.0','stable',publisher,403)
+        change('v1.0.0','stable',None,401)
+        grant=s.issue('promote',permissions=['classify'])
+        editor=grant['key']
+        s.call(API,key=editor,expect=403)
+        stage('cannot-upload',owner=editor,expect=403)
+        change('v1.0.0','latest',editor,422)
+        s.call('/api/v1/versions/v1.0.0/channel',{'channel':'none','project':'demo'},'PUT',422,key=editor)
+        change('1.0.0','preview',editor,404)
+        change('v2.0.0-rc.10','stable',editor,404)
+        stage('pending',owner=publisher)
+        change('pending','stable',editor,409)
+        removed=publish('dead','none',publisher)
+        s.call(ADMIN+removed['id'],method='DELETE')
+        change('dead','preview',editor,409)
+        s.call('/promote/dead/',expect=410)
+        def events():
+            with sqlite3.connect(d/'data'/'distribution.sqlite3') as db:
+                return db.execute("SELECT actor,subject FROM events WHERE action='channel_changed' AND actor=?",
+                                  (grant['id'],)).fetchall()
+        original=s.call('/promote/v1.0.0/manifest.json')
+        assert original['channel']=='preview'
+        assert change('v1.0.0','stable',editor)==dict(ok=True,version='v1.0.0',channel='stable',
+                                                    changed=True,latest='v1.0.0',preview='v1.0.0')
+        assert s.call('/promote/v1.0.0/manifest.json')==dict(original,channel='stable')
+        assert s.call('/promote/v1.0.0/beta.zip')==b'abc'
+        assert s.call(ADMIN+release['id'])['channel']=='stable'
+        snapshots=[s.call('/promote/'+name+'.json') for name in ('latest','preview')]
+        assert change('v1.0.0','stable',editor)['changed'] is False
+        assert snapshots==[s.call('/promote/'+name+'.json') for name in ('latest','preview')]
+        assert events()==[(grant['id'],'promote/v1.0.0/stable')]
+        assert change('v1.0.0','none',editor)['preview']=='v0.9.0'
+        empty=change('v0.9.0','none',editor)
+        assert empty['latest'] is None and empty['preview'] is None
+        s.call('/promote/latest/',expect=404)
+        s.call('/promote/preview/',expect=404)
+        assert change('v0.9.0','stable',editor)['latest']=='v0.9.0'
+        assert s.call('/demo/v1.0.0/manifest.json')['channel']=='stable'
+        assert change('v1.0.0','preview',editor)['latest']=='v0.9.0'
+        s.call('/admin/api/projects/promote/pointers/latest',{'version':'v0.9.0'},'PUT')
+        assert change('v1.0.0','stable',editor)['latest']=='v0.9.0'
+        s.call('/admin/api/projects/promote',{'name':'promote','enabled':False},'PUT')
+        change('v1.0.0','none',editor,401)
+        s.call('/admin/api/projects/promote',{'name':'promote','enabled':True},'PUT')
+        s.call('/admin/api/keys/'+grant['id'],{'action':'revoke'})
+        change('v1.0.0','none',editor,401)
+
         limited=project('limited')
         quota='/admin/api/projects/limited/storage'
         def plan(limit,policy='auto',confirm=None,expect=200):
