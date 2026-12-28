@@ -33,21 +33,20 @@ pub fn valid_channel(c: &str) -> Result<()> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Classification {
-    channel: String,
-}
 pub async fn classify(
     State(s): State<Site>,
     actor: crate::auth::Actor,
     Path(selector): Path<String>,
-    Json(input): Json<Classification>,
+    Json(input): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Reply {
     let (changed, response) = s.db(|db| {
         let grant = actor.grant(db)?;
         grant.require("classify")?;
-        valid_channel(&input.channel)?;
+        if input.len() != 1 {
+            return Err(BAD);
+        }
+        let channel = input.get("channel").and_then(|v| v.as_str()).ok_or(BAD)?;
+        valid_channel(channel)?;
 
         // The admin route takes a release ID. A project key only accepts a
         // version string, scoped to the project from its grant.
@@ -67,29 +66,30 @@ pub async fn classify(
         if status != "published" {
             return Err(CONFLICT);
         }
-        let changed = current != input.channel;
+        let changed = current != channel;
         if changed {
             db.execute(
                 "UPDATE releases SET channel=? WHERE id=?",
-                params![input.channel, id],
+                params![channel, id],
             )?;
             refresh_release(db, &s.store.root, &id, true)?;
             event(
                 db,
                 &grant.owner,
                 "channel_changed",
-                &format!("{project}/{version}/{}", input.channel),
+                &format!("{project}/{version}/{channel}"),
             )?;
         }
         let target = |name: &str| {
             db.query_row(
-                "SELECT target FROM pointers WHERE project=? AND name=?",
+                "SELECT CASE WHEN document IS NOT NULL AND signature IS NOT NULL THEN target END
+                 FROM pointers WHERE project=? AND name=?",
                 params![project, name],
                 |row| row.get::<_, Option<String>>(0),
             )
         };
         let response = json!({
-            "ok": true, "version": version, "channel": input.channel, "changed": changed,
+            "ok": true, "version": version, "channel": channel, "changed": changed,
             "latest": target("latest")?, "preview": target("preview")?,
         });
         Ok((changed, response))

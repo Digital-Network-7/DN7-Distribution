@@ -105,8 +105,12 @@ def scenario(d):
         s.call('/api/v1/versions/v1.0.0/channel',{'channel':'none','project':'demo'},'PUT',422,key=editor)
         change('1.0.0','preview',editor,404)
         change('v2.0.0-rc.10','stable',editor,404)
-        stage('pending',owner=publisher)
-        change('pending','stable',editor,409)
+        pending=stage('pending',owner=publisher)
+        change('pending','preview',editor,409)
+        untouched=s.call(ADMIN+pending['id'])
+        assert untouched['status']=='pending' and untouched['channel']=='stable'
+        s.call('/api/v1/versions/v1.0.0/channel',b'["stable"]','PUT',422,key=editor,
+               headers={'Content-Type':'application/json'})
         removed=publish('dead','none',publisher)
         s.call(ADMIN+removed['id'],method='DELETE')
         change('dead','preview',editor,409)

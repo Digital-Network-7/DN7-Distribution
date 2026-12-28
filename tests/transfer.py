@@ -166,10 +166,17 @@ def removal(d, s, key):
     for suffix in ['/','/file','.json','.sig','.json.sig']:
         s.call('/xxx/latest'+suffix,expect=404)
     assert s.call('/xxx/preview.json')==preview
+    editor = s.issue('xxx', permissions=['classify'])['key']
+    def retry():
+        return s.call('/api/v1/versions/1.0.0/channel', {'channel':'stable'}, 'PUT', key=editor)
+    result = retry()
+    assert result['changed'] is False and result['latest'] is None, result
+    assert result['preview']==preview['version']
     (d/'offline').rename(data/'signing.key')
     until(lambda: 'version' in s.call('/xxx/latest.json',expect=(200,404)), 15)
     new = s.call('/xxx/latest.json')
     assert new['version']=='1.0.0' and new['sequence']>old['sequence']
+    assert retry()['latest']==new['version']
     assert s.call('/xxx/latest.json.sig')['key_id']==new['key_id']
     conn = http.client.HTTPConnection(s.host, timeout=5)
     conn.request('GET', '/xxx/latest/file')

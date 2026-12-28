@@ -75,7 +75,7 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 {"ok":true,"version":"v1.2.0","channel":"stable","changed":true,"latest":"v1.2.0","preview":"v1.2.0"}
 ```
 
-`latest` 与 `preview` 返回按现有规则计算的目标，无目标时为 `null`。重复设置相同分类返回 `changed: false`，不会重复签名或写入操作记录。Key 无效返回 401，未授权返回 403，项目内无此版本返回 404，待发布或已下架返回 409，非法分类返回 422。
+`latest` 与 `preview` 返回按现有规则计算的目标，无目标或下架后等待补签时为 `null`。重复设置相同分类返回 `changed: false`，不会重复签名或写入操作记录。Key 无效返回 401，未授权返回 403，项目内无此版本返回 404，待发布或已下架返回 409，非法分类返回 422。
 
 ## 固定地址
 

@@ -505,7 +505,7 @@ function keyDetail() {
     </section>
     <section class="workflow">
       <div class="row"><h2>${icon('code')} GitHub Actions</h2>${button('copy','复制步骤','','step')}</div>
-      <p>在构建仓库中添加 Secret <code>DN7_DISTRIBUTION_KEY</code>，将值设为 <b>${escapeHtml(p.name)}</b> 的 Key。</p>
+      <p>在构建仓库中添加 Secret <code>DN7_DISTRIBUTION_KEY</code>，使用 <b>${escapeHtml(p.name)}</b> 同时具有上传和发布权限的 Key。仅用于修改版本分类的 Key 请另存为 <code>DN7_CLASSIFY_KEY</code>。</p>
       <details><summary>查看工作流步骤</summary><p>请确认 HTTPS 地址，并在 Action 上线后将 @main 换成已审查的提交 SHA。</p>
       <textarea id="step" readonly aria-label="GitHub Actions 步骤" rows="8">${escapeHtml(step)}</textarea></details>
     </section>`
@@ -521,9 +521,13 @@ function issue(old) {
     ).join('')}</div>
     <p>“修改版本分类”可调整本项目所有已发布版本，可能改变 latest 和 preview 的下载目标。</p>` + (old ? '<p>更新 GitHub Secret 并确认新 Key 可用后，请撤销旧 Key。</p>' : ''),
     '生成 Key', async ({name,expires},data) => {
+      const selectedPermissions = data.getAll('permissions')
       const result = await api('/keys', { project, name, expires: expires ? Date.parse(expires) / 1000 : null,
-        permissions: data.getAll('permissions') })
-      modal('请立即保存 Key', `<p class="target">所属项目　${scope(target)}</p>` + '<p>明文仅显示一次。请存入仓库的 DN7_DISTRIBUTION_KEY Secret。</p>' +
+        permissions: selectedPermissions })
+      const canPublish = selectedPermissions.includes('upload') && selectedPermissions.includes('publish')
+      const secretName = canPublish ? 'DN7_DISTRIBUTION_KEY' : selectedPermissions.includes('classify') ? 'DN7_CLASSIFY_KEY' : ''
+      const hint = secretName ? `请存入仓库的 <code>${secretName}</code> Secret。` : '请妥善保存。'
+      modal('请立即保存 Key', `<p class="target">所属项目　${scope(target)}</p><p>明文仅显示一次。${hint}</p>` +
         '<textarea rows="3" id="secret" aria-label="项目密钥" readonly></textarea>' +
         button('copy','复制 Key','','secret'))
       $('dialog [data-task=close]').textContent = '已保存'
