@@ -59,7 +59,7 @@
 
 ### 2.2 新建 `.github/workflows/dn7-distribution.yml`
 
-模板使用 GitHub 托管的 Ubuntu、Python 3 和 GitHub CLI。**先把 `REPLACE_WITH_VERIFIED_COMMIT_SHA` 换成已核验的、支持文件签名的 [DN7-Distribution 发布版本](https://github.com/Digital-Network-7/DN7-Distribution/releases)对应的 40 位提交 SHA。** 然后替换 `PROJECT`、文件名公式和目标列表。只发布 Linux 的项目删掉两个 Windows 条目。附件名无需改成示例格式，但要匹配实际 GitHub Release。不同版本支持的平台不同时，按该版本的发布计划列出预期附件，避免把意外缺包当作成功。
+模板使用 GitHub 托管的 Ubuntu、Python 3 和 GitHub CLI。发布步骤已固定 [v0.1.5](https://github.com/Digital-Network-7/DN7-Distribution/releases/tag/v0.1.5) 使用的文件签名 Action。更新时先审查对应提交，继续使用完整的 40 位提交 SHA。接入时替换 `PROJECT`、文件名公式和目标列表。只发布 Linux 的项目删掉两个 Windows 条目。附件名无需改成示例格式，但要匹配实际 GitHub Release。不同版本支持的平台不同时，按该版本的发布计划列出预期附件，避免把意外缺包当作成功。
 
 模板将 GitHub 预发布版映射为 `preview`，其余映射为 `stable`。如果项目另有通道约定，在生成 `channel` 时修改。示例只接受带小写 `v` 前缀的标签，项目使用裸版本号时同步调整标签检查和附件名，别给已发布的标签改名。模板要求 [GitHub Release 附件](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name) 有 SHA-256 `digest`，历史附件缺少该字段时，先接入项目可信的校验清单，避免跳过校验。[下载命令说明](https://cli.github.com/manual/gh_release_download)
 
@@ -148,7 +148,7 @@ jobs:
 
       - name: Publish the complete version and verify each file signature
         id: publish
-        uses: Digital-Network-7/DN7-Distribution@REPLACE_WITH_VERIFIED_COMMIT_SHA
+        uses: Digital-Network-7/DN7-Distribution@bfe0cff2205ee964d888e15324782721c76796b4 # v0.1.5 file signatures
         with:
           server: https://dist.dn7.cn
           expected-project: ${{ env.PROJECT }}

@@ -38,10 +38,10 @@ The console is in Chinese. Use 项目 for projects, 手动发布 to publish manu
 
 ## Automate publication
 
-Create a project key with upload and publish permissions. Save the one-time value in the build repository as an Actions secret named `DN7_DISTRIBUTION_KEY`. Aggregate artifacts under `dist/` and add a single publish step after building a tag. This example publishes a stable build containing `dist/linux/app` for Linux ARM64. Replace the example origin, channel and file mapping to match your build. Replace `REPLACE_WITH_VERIFIED_COMMIT_SHA` with a reviewed 40-character commit SHA that supports file signatures.
+Create a project key with upload and publish permissions. Save the one-time value in the build repository as an Actions secret named `DN7_DISTRIBUTION_KEY`. Aggregate artifacts under `dist/` and add a single publish step after building a tag. This example publishes a stable build containing `dist/linux/app` for Linux ARM64. Replace the example origin, channel and file mapping to match your build. This example pins the file-signing Action used by v0.1.5. Review future updates before changing the commit SHA.
 
 ```yaml
-- uses: Digital-Network-7/DN7-Distribution@REPLACE_WITH_VERIFIED_COMMIT_SHA
+- uses: Digital-Network-7/DN7-Distribution@bfe0cff2205ee964d888e15324782721c76796b4 # v0.1.5 file signatures
   id: release
   with:
     server: https://downloads.example.org

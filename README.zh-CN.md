@@ -50,10 +50,10 @@ cp -n config.example.toml config.toml
 
 在项目页进入「管理 Key → 新建 Key」，或在「API Key」页按描述、目录路径搜索并选择项目。电脑端项目列表在左侧，手机端在顶部。核对签发窗口中的所属项目后再生成 Key。默认勾选上传和发布，按需设置到期时间。明文仅显示一次。在**构建项目的仓库**中创建 Actions Secret `DN7_DISTRIBUTION_KEY`。轮换时先创建新 Key，替换 Secret 并确认发布成功，再撤销旧 Key。
 
-构建任务将多平台文件汇总到 `dist/`，在标签工作流最后加一次发布步骤。以下示例将 `dist/linux/app` 作为 Linux ARM64 正式版发布，请按实际制品修改分类、路径和平台。把 `REPLACE_WITH_VERIFIED_COMMIT_SHA` 换成已审查、支持文件签名的 40 位提交 SHA，并替换站点域名。
+构建任务将多平台文件汇总到 `dist/`，在标签工作流最后加一次发布步骤。以下示例将 `dist/linux/app` 作为 Linux ARM64 正式版发布，请按实际制品修改分类、路径和平台。示例已固定 v0.1.5 使用的文件签名 Action，请替换站点域名。更新 Action 前先审查对应提交。
 
 ```yaml
-- uses: Digital-Network-7/DN7-Distribution@REPLACE_WITH_VERIFIED_COMMIT_SHA
+- uses: Digital-Network-7/DN7-Distribution@bfe0cff2205ee964d888e15324782721c76796b4 # v0.1.5 file signatures
   id: release
   with:
     server: https://downloads.example.org
