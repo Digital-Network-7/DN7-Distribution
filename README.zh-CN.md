@@ -2,20 +2,20 @@
 
 独立的单机软件分发站。一个可执行文件包含公开下载目录、管理后台、发布 API 和 SQLite 支持。管理员按项目签发 Key，构建程序整批发布，访客匿名下载。站点数据和制品都存放在本机。
 
-[English](README.md) · [发布 API](API.md) · [部署与运维](deploy/README.md) · [系统架构](ARCHITECTURE.md)
+[English](README.md) · [发布 API](API.md) · [Codex 接入指南](docs/DN7-Distribution-Integration.md) · [部署与运维](deploy/README.md) · [系统架构](ARCHITECTURE.md)
 
 ## 首次启动
 
 从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。以 x86_64 为例，ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.3-linux-x86_64
-./dn7-distribution-v0.1.3-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.4-linux-x86_64
+./dn7-distribution-v0.1.4-linux-x86_64
 ```
 
 首次运行自动在程序旁创建 `config.toml` 和 `data/`。按提示为 `admin` 设置密码，服务随即启动。再次运行直接使用原有配置和账号。默认仅监听 `127.0.0.1:8080`，端口占用时可修改配置中的 `server.listen`。
 
-**升级已有站点前**，请先停服并[备份整个数据目录](deploy/README.md#磁盘快照和在线清理)。v0.1.1 或更早版本需先处理[项目字段变更](deploy/README.md#项目字段变更)。从 v1 数据库升级到 v2 时，用新程序执行 `migrate --config <配置文件路径>` 后再启动服务。
+**升级已有站点前**，请先停服并[备份整个数据目录](deploy/README.md#磁盘快照和在线清理)。v0.1.1 或更早版本需先处理[项目字段变更](deploy/README.md#项目字段变更)。使用 v1 或 v2 数据库的站点须用新程序执行 `migrate --config <配置文件路径>`，升级到 v3 后再启动服务。
 
 ### 从源码构建或指定配置
 
@@ -33,7 +33,7 @@ cp -n config.example.toml config.toml
 - `check` 只检查 TOML 与 TLS 材料。`init` 交互输入两次密码，长度 12–256 字节，无默认密码。自动化可通过标准输入传入一行。每个数据目录只能初始化一次。初始账号为 `admin`，可在初始化命令末尾加 `--username <账号>` 指定。
 - [后台](http://127.0.0.1:8080/admin/) 需要同时输入账号与密码。通过「设置 → 账号与密码」或点击顶部账号可修改两者，修改时须验证当前密码。账号区分大小写，长度为 1–64 个字符，不含空白和控制字符。仅改账号时将新密码和确认框留空。会话最长 12 小时，退出使当前会话失效，修改账号或密码使所有会话失效。`serve` 在空目录也能启动，初始化管理员前不能登录。
 - [下载站](http://127.0.0.1:8080/) 以浏览器语言显示 21 种语言和地区版本，无匹配或禁用脚本时显示英文。语言不改变 URL。[健康检查](http://127.0.0.1:8080/healthz) 成功返回 `ok`。
-- 数据目录默认为配置文件旁的 `data/`。首次初始化会创建 v2 数据库并生成站点签名私钥。只允许一个进程持有站点锁。Ctrl+C 或 SIGTERM 停机。公网使用 HTTPS 或可信代理，详见[部署说明](deploy/README.md)。
+- 数据目录默认为配置文件旁的 `data/`。首次初始化会创建 v3 数据库并生成站点签名私钥。只允许一个进程持有站点锁。Ctrl+C 或 SIGTERM 停机。公网使用 HTTPS 或可信代理，详见[部署说明](deploy/README.md)。
 
 全站和项目统计共用同一个起始时间。独立 IP 数单独累计，摘要在最后一次完整下载满 90 天后过期，再次下载会重新计数。
 
@@ -80,15 +80,20 @@ cp -n config.example.toml config.toml
 
 ## 按平台获取更新
 
-无需项目 Key 即可请求 `GET /api/v1/projects/xxx/resolve?os=linux&arch=aarch64&track=latest`，用相同参数请求 `resolve.sig` 取得分离签名。默认的 `latest` 按 SemVer 选择支持该平台的最高正式版，`preview` 还会考虑预览版。手动锁定时只检查实际生效的指针目标。无匹配返回 404。
+无需项目 Key。请求 `GET /xxx/latest.json?os=linux&arch=aarch64` 获取正文，用相同参数请求 `GET /xxx/latest.json.sig?os=linux&arch=aarch64` 获取分离签名。省略一项时该字段不限，两项都省略时返回原始指针或完整清单。
 
-通过可信渠道取得完整[公钥集](deploy/README.md#签名和镜像校验)，保存为 `keys.json`。按[平台镜像目录说明](API.md#校验平台更新)保存解析原文、分离签名、签名清单及匹配文件，再执行校验。
+- 带平台参数的 `latest.json` 按 SemVer 选择支持该平台的最高正式版。`/xxx/preview.json?os=linux` 还会考虑预览版，匹配任意架构的 Linux 文件。手动锁定时只检查实际生效的指针目标。
+- `/xxx/v1.0.0/manifest.json?arch=aarch64` 只取 `v1.0.0` 的 ARM64 文件，允许 `channel=none`。无匹配返回 404。
+
+通过可信渠道取得完整[公钥集](deploy/README.md#签名和镜像校验)，保存为 `keys.json`。按[平台镜像目录说明](API.md#校验平台更新)保存筛选原文、分离签名、完整签名清单及匹配文件，再执行对应命令。
 
 ```sh
 dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
+dn7-distribution verify --public-key keys.json mirror xxx preview --platform linux -
+dn7-distribution verify --public-key keys.json mirror xxx v1.0.0 --platform - aarch64
 ```
 
-再次校验时追加 `--min-sequence N`，将 `N` 换成同一项目、通道、系统和架构已验证的最高序号。
+命令行和镜像文件名用 `-` 表示省略的一项。再次校验指针时追加 `--min-sequence N`，将 `N` 换成同一项目、指针名、系统和架构已验证的最高序号。固定版本不传此参数。
 
 ## 验收
 

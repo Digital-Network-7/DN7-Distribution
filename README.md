@@ -2,24 +2,24 @@
 
 A self-contained software download site with an embedded admin console, project-scoped API keys, atomic releases and anonymous downloads. One Rust binary serves the UI and the API. SQLite stores the catalog. Local files hold artifact bytes.
 
-[中文使用说明](README.zh-CN.md) · [API](API.md) · [Deployment and operations](deploy/README.md) · [Architecture](ARCHITECTURE.md)
+[中文使用说明](README.zh-CN.md) · [API](API.md) · [Integration guide for Codex (中文)](docs/DN7-Distribution-Integration.md) · [Deployment and operations](deploy/README.md) · [Architecture](ARCHITECTURE.md)
 
 ## Run on Linux
 
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. For example, on x86_64 run
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.3-linux-x86_64
-./dn7-distribution-v0.1.3-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.4-linux-x86_64
+./dn7-distribution-v0.1.4-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.
 
 ## Build from source or use an explicit configuration
 
-**Before upgrading an existing site**, stop the service and [back up the entire data directory](deploy/README.md#磁盘快照和在线清理). For v0.1.1 and earlier, first follow the [project schema instructions](deploy/README.md#项目字段变更). To upgrade schema v1 to v2, run the new binary with `migrate --config /path/to/config.toml` before restarting. Skip `init` on existing sites.
+**Before upgrading an existing site**, stop the service and [back up the entire data directory](deploy/README.md#磁盘快照和在线清理). For v0.1.1 and earlier, first follow the [project schema instructions](deploy/README.md#项目字段变更). For schema v1 or v2, run `migrate --config /path/to/config.toml` with the new binary to upgrade to v3 before restarting. Skip `init` on existing sites.
 
-Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database with schema v2 and generates a site signing key. The default data directory is `data/` beside the configuration file.
+Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database with schema v3 and generates a site signing key. The default data directory is `data/` beside the configuration file.
 
 ```sh
 cargo build --release --locked
@@ -62,15 +62,20 @@ See the [sample tag workflow](deploy/example-workflow.yml). The Node 24 Action s
 
 ## Find and verify a platform update
 
-Request `GET /api/v1/projects/xxx/resolve?os=linux&arch=aarch64&track=latest` without a project key. Fetch `resolve.sig` with the same query. The default `latest` track selects the highest compatible stable version by SemVer. `preview` also considers preview releases. A manual lock limits selection to the effective pointer target. No match returns 404.
+Request `GET /xxx/latest.json?os=linux&arch=aarch64` and `GET /xxx/latest.json.sig?os=linux&arch=aarch64` without a project key. Use the same query for the document and its signature. Omit either field to match all values for that field. Omit both to get the original pointer or full manifest.
 
-Obtain the complete key set from `/.well-known/dn7-distribution.json` through a trusted channel and save it as `keys.json`. Follow the [mirror layout](API.md#校验平台更新) to save the original response, detached signature, signed manifest and matching files. Verify with
+- The filtered `latest.json` selects the highest compatible stable release by SemVer. `/xxx/preview.json?os=linux` also considers preview releases and matches any Linux architecture. A manual lock limits selection to the effective pointer target.
+- `/xxx/v1.0.0/manifest.json?arch=aarch64` selects ARM64 files only from `v1.0.0`, even for `channel=none`. No match returns 404.
+
+Obtain the complete key set from `/.well-known/dn7-distribution.json` through a trusted channel and save it as `keys.json`. Follow the [mirror layout](API.md#校验平台更新) to save each original response, its signature, the full signed manifest and the matching files. Run the command for your query.
 
 ```sh
 dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
+dn7-distribution verify --public-key keys.json mirror xxx preview --platform linux -
+dn7-distribution verify --public-key keys.json mirror xxx v1.0.0 --platform - aarch64
 ```
 
-On later checks, append `--min-sequence N` using the highest verified sequence for that project, track, OS and architecture.
+Use `-` for one omitted field in the CLI and mirror filenames. For subsequent pointer checks, append `--min-sequence N` using the highest verified sequence for that project, pointer name, OS and architecture. Omit this option for fixed versions.
 
 ## Operations
 

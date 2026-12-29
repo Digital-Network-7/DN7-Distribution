@@ -104,39 +104,52 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 
 ## 按平台解析版本
 
-客户端通过以下两个公开请求分别取得解析正文和分离签名。两次请求的查询参数须相同。`os` 和 `arch` 必填，使用[规范名称](#文件平台)。`track` 默认为 `latest`，也可选 `preview`。
+直接查询下载站根路径下的指针或版本清单，无需项目 Key。分离签名在 `.json` 后加 `.sig`，保留相同的查询参数。旧版独立查询接口已移除。
 
-```http
-GET /api/v1/projects/xxx/resolve?os=linux&arch=aarch64&track=latest
-GET /api/v1/projects/xxx/resolve.sig?os=linux&arch=aarch64&track=latest
-```
+| 查询正文 | 分离签名 | 选择范围 |
+| --- | --- | --- |
+| `/xxx/latest.json?os=linux&arch=aarch64` | `/xxx/latest.json.sig?os=linux&arch=aarch64` | 支持 Linux ARM64 的最高正式版 |
+| `/xxx/preview.json?os=linux` | `/xxx/preview.json.sig?os=linux` | 支持 Linux 的最高正式版或预览版 |
+| `/xxx/v1.0.0/manifest.json?arch=aarch64` | `/xxx/v1.0.0/manifest.json.sig?arch=aarch64` | 仅查 `v1.0.0` 的 ARM64 文件，允许 `channel=none` |
 
-自动选择按[固定地址](#固定地址)的分类和 SemVer 规则，从高到低查找第一个有匹配文件的版本。例如最高正式版只有 Windows 文件，Linux 客户端会取得支持该平台的较早正式版。手动锁定时只检查该通道实际生效的指针目标。没有匹配版本或解析记录已过期时返回 404。缺少、重复或多余的参数返回 400，名称或通道不合法返回 422。只有 `os` 和 `arch` 均相同的文件才会返回，空值不作通配符。
+只接受 `os` 和 `arch` 的[规范名称](#文件平台)。省略一项时，该字段不限，包括值为 `null` 的文件。两项都传时，同一文件必须同时满足两项。两项都省略时返回[原始指针或完整清单](#签名元数据)。
 
-| 解析正文字段 | 含义 |
+自动指针按[固定地址](#固定地址)的 SemVer 规则选择包含匹配文件的最高版本。例如最新正式版仅有 Windows 文件，Linux 查询可以返回较早的正式版。手动锁定时只检查实际生效的目标。固定版本始终只查该版本。
+
+- 参数重复、未知（含 `track`）、值为空或不规范（含 `-`）返回 422。
+- 项目不存在或停用、版本不存在、没有匹配文件或平台指针已过期时返回 404。已下架的固定版本返回 410。
+
+| 筛选结果字段 | 含义 |
 | --- | --- |
-| `type`、`format`、`algorithm`、`key_id` | 依次为 `resolution`、`1`、`Ed25519` 和签名公钥标识 |
-| `project`、`track`、`os`、`arch` | 所请求的项目、更新通道和目标平台 |
-| `version`、`channel` | 选中版本及其实际分类 |
-| `manifest_url`、`manifest_sha256` | 完整签名清单的下载地址和原始正文摘要 |
-| `sequence`、`expires` | 序号和到期时间（Unix 秒） |
-| `files` | 该版本中匹配平台的所有文件，每项含 `path`、`bytes`、`sha256`、`url` |
+| `type`、`format`、`algorithm`、`key_id` | 平台指针为 `resolution`，固定版本为 `filtered_manifest`。其余三项为 `1`、`Ed25519` 和签名公钥标识 |
+| `project`、`version`、`channel` | 项目、选中版本及其实际分类 |
+| `os`、`arch` | 查询条件，未指定的字段为 `null` |
+| `manifest_url`、`manifest_sha256` | 未筛选的完整清单地址及其原始正文的 SHA-256 |
+| `files` | 所有匹配文件，每项含 `path`、`bytes`、`sha256`、实际的 `os` 和 `arch`、下载地址 `url` |
+| `name`、`sequence`、`expires` | 仅平台指针含这三项。名称为 `latest` 或 `preview`，序号和到期时间（Unix 秒）沿用对应的项目指针 |
+| `published_at` | 仅固定版本筛选结果含此项，与完整清单的发布时间（Unix 秒）一致 |
 
 配置 `server.public_origin` 时，`manifest_url` 和文件 `url` 为 HTTPS 绝对地址，否则为以 `/` 开头的站内路径。
 
 ### 校验平台更新
 
-1. 用可信[公钥集](#签名元数据)和分离签名验证解析正文的原始字节。核对格式、算法、密钥标识、类型、项目、通道和平台。确认版本分类符合通道，且 `expires` 晚于可信时钟的当前时间。按 `(project, track, os, arch)` 分别保存已验证的最高序号，拒绝更小的序号。
-2. 从 `manifest_url` 和该地址加 `.sig` 取得清单及分离签名。核对清单原始字节的 SHA-256 和签名，确认项目、版本、分类一致。按平台筛选清单，逐项核对解析结果中的路径、下载地址、长度和摘要，再校验下载的文件。全部通过后才更新已保存的序号。
-3. 若读取期间恰逢签名切换，可重新获取整组元数据并重新校验。校验失败时停止更新。
+1. 用可信[公钥集](#签名元数据)和分离签名验证筛选正文的原始字节。核对格式、算法、密钥标识、类型、项目、平台及指针名或固定版本号。验证指针时还要确认分类符合指针规则、`expires` 晚于当前可信时间，并拒绝低于同一 `(project, name, os, arch)` 已验证最高序号的结果。
+2. 从 `manifest_url` 和该地址加 `.sig` 取得完整清单及分离签名，验证原始正文的 SHA-256 和签名。核对项目、版本、分类及固定版本的发布时间。按相同条件筛选完整清单，核对文件无遗漏或重复，逐项比对路径、平台、下载地址、长度和摘要，再校验下载文件。
+3. 全部通过后才更新指针的最高序号。若恰逢签名切换，可重新获取并校验整组元数据。校验失败时停止更新。
 
-离线校验示例使用可信公钥集 `keys.json`。把正文和签名分别保存为 `mirror/xxx/resolve.latest.linux.aarch64.json` 和 `mirror/xxx/resolve.latest.linux.aarch64.json.sig`。在 `mirror/xxx/<版本>/` 放入 `manifest.json`、`manifest.json.sig` 和按相对路径保存的全部匹配文件。
+离线校验时按下表保存上述三个查询的原始正文，分离签名保存在同名文件后加 `.sig` 的路径。将完整的 `manifest.json`、`manifest.json.sig` 和按相对路径保存的全部匹配文件放入 `mirror/xxx/<选中版本>/`。
+
+| 筛选正文的本地路径 | `verify` 的版本与平台参数 |
+| --- | --- |
+| `mirror/xxx/latest.linux.aarch64.json` | `latest --platform linux aarch64` |
+| `mirror/xxx/preview.linux.-.json` | `preview --platform linux -` |
+| `mirror/xxx/manifest@v1.0.0.-.aarch64.json` | `v1.0.0 --platform - aarch64` |
 
 ```sh
 dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
 ```
 
-后续校验追加 `--min-sequence N`，将 `N` 替换为该项目、通道和平台已验证的最高序号。
+本地文件名和 `--platform` 参数用 `-` 表示未指定的维度，两项不能同时为 `-`。再次校验指针时追加 `--min-sequence N`，将 `N` 换成已验证的最高序号。固定版本不传此参数。
 
 ## 下载与限额
 
@@ -161,7 +174,8 @@ dn7-distribution verify --public-key keys.json mirror xxx latest --platform linu
 | `/.well-known/dn7-distribution.json` | Ed25519 公钥集 `{"format":1,"keys":[...]}`，当前仅一把，按签名的 `key_id` 选择唯一匹配项。`keys[0].public_key` 为 32 字节小写十六进制，`key_id` 为公钥原始字节的 SHA-256 |
 | `/<项目>/<版本>/manifest.json` | `type=manifest`，含项目、版本、channel、published_at（Unix 秒）及按路径排序的 files，每项含 path、bytes、sha256、os、arch |
 | `/<项目>/latest.json`、`/<项目>/preview.json` | `type=pointer`，含 project、name、version、manifest_sha256、sequence 和 expires（Unix 秒）。无目标时返回 404 |
-| `上述清单或指针地址 + .sig` | 分离签名，`signature` 为 64 字节小写十六进制。另支持把 `.json` 替换为 `.sig` |
+| 上述清单或指针加 `os` 或 `arch` 查询参数 | [按平台解析版本](#按平台解析版本)，返回 `filtered_manifest` 或 `resolution` |
+| 上述清单或指针的路径加 `.sig` | 分离签名，`signature` 为 64 字节小写十六进制。另支持把 `.json` 替换为 `.sig`，保留相同的查询参数 |
 
 公钥、签名和被签名对象都带 `format=1`、`algorithm=Ed25519`、`key_id`。签名覆盖原始 JSON 字节。验证时不得解析再序列化。发行包根目录保留 `manifest.json`、`manifest.json.sig` 和 `manifest.sig`。更改分类或文件平台会重签清单，保留最初发布时间和制品内容。
 
