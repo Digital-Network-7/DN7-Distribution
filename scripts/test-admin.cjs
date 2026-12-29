@@ -403,7 +403,7 @@ module.exports = async (browser, origin, password) => {
       return [input.name, input.valueAsNumber, unit?.textContent, inside, a.top]
     }))
     assert.deepEqual(units.map(row => row.slice(0,4)), [
-      ['max_connections',128,'个',true], ['mbps',expectedMbps,'Mbps',true],
+      ['max_connections',0,'个',true], ['mbps',expectedMbps,'Mbps',true],
       ['per_ip',12,'个',true], ['ip_mbps',30,'Mbps',true],
       ['connection_mbps',24,'Mbps',true],
       ['api_rps',all,'次/秒',true], ['api_ip_rps',perIP,'次/秒',true], ['api_ip_burst',burst,'次',true]
@@ -415,6 +415,8 @@ module.exports = async (browser, origin, password) => {
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }
   await checkUnits()
+  assert.equal(await p.locator('[name=max_connections]').getAttribute('min'),'0')
+  assert.equal(await p.locator('[name=per_ip]').getAttribute('min'),'1')
   await fill('mbps','111')
   await fill('title','New Brand')
   await click('保存下载站')
@@ -433,6 +435,7 @@ module.exports = async (browser, origin, password) => {
   await click('保存下载限制')
   await p.getByText('下载限制已保存').waitFor()
   assert.equal((await readSite()).mbps,111)
+  assert.equal((await readSite()).max_connections,0)
   assert.equal((await readSite()).api_ip_rps,20)
   await fill('mbps','222')
   const savedApi = p.waitForRequest(r => r.url() === origin+'/admin/api/settings' && r.method() === 'PATCH')

@@ -64,8 +64,12 @@ def idle(tls):
             response = conn.getresponse()
             assert response.status==200
             probe = {'Range':'bytes=0-0','X-Real-IP':'2001:db8:1:2::2'}
+            other = {**probe,'X-Real-IP':'2001:db8:1:3::1'}
+            s.call('/admin/api/settings', {**limits,'max_connections':1}, 'PUT')
+            s.call(route, headers=other, expect=429)
+            s.call('/admin/api/settings', {**limits,'max_connections':0}, 'PUT')
             s.call(route, headers=probe, expect=429)
-            s.call(route, headers={**probe,'X-Real-IP':'2001:db8:1:3::1'}, expect=206)
+            assert s.call(route, headers=other, expect=206)==b'x'
             time.sleep(55)
             s.call(route, headers=probe, expect=429)
             time.sleep(10)
@@ -87,6 +91,17 @@ def ranges(s, key):
         assert s.call('/xxx/data/file', headers={'Range':value})==b'abc'
     s.call('/xxx/data/file', headers={'Range':'bytes=3-'}, expect=416)
     assert s.call('/xxx/data/file', headers={'Range':'bytes=1-'}, expect=206)==b'bc'
+    data = bytes(range(251))*601
+    publish(s, key, 'blocks', data)
+    before = s.call('/admin/api/overview')
+    assert s.call('/xxx/blocks/file') == data
+    slices = [(7,32768), (19,65536), (32763,65539), (11,131089)]
+    for start, count in slices:
+        headers = {'Range': f'bytes={start}-{start+count-1}'}
+        assert s.call('/xxx/blocks/file', headers=headers, expect=206) == data[start:start+count]
+    after = s.call('/admin/api/overview')
+    assert after['traffic']-before['traffic'] == len(data)+sum(count for _,count in slices)
+    assert after['downloads']-before['downloads'] == 1
 
 def uploads(d, s, first):
     connections = []

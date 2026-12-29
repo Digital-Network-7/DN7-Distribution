@@ -361,7 +361,7 @@ fn save_settings(db: &rusqlite::Connection, v: Settings) -> Reply {
         || v.footer.len() > 160
         || !link(&v.github)
         || (!v.logo.is_empty() && !link(&v.logo))
-        || !(1..=10000).contains(&v.max_connections)
+        || v.max_connections > 10000
         || !(1..=10000).contains(&v.per_ip)
         || !(1..=1_000_000).contains(&v.api_ip_burst)
         || [

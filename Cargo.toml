@@ -1,7 +1,7 @@
 [package]
 name = "dn7-distribution"
 description = "Standalone download site and software distribution service"
-version = "0.1.9"
+version = "0.1.10"
 repository = "https://github.com/Digital-Network-7/DN7-Distribution"
 edition = "2024"
 rust-version = "1.96"

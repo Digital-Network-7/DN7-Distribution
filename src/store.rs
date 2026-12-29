@@ -127,7 +127,7 @@ impl Default for Settings {
             footer: "DN7 Distribution".into(),
             github: "https://github.com/Digital-Network-7/DN7-Distribution".into(),
             logo: String::new(),
-            max_connections: 128,
+            max_connections: 0,
             per_ip: 12,
             mbps: 100,
             ip_mbps: 30,

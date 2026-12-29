@@ -12,7 +12,7 @@ body:
     attributes:
       label: 版本 / Version
       description: 运行程序时加上 `--version`。自行构建请附提交号。Run with `--version` or provide the commit for a custom build.
-      placeholder: "v0.1.9"
+      placeholder: "v0.1.10"
     validations:
       required: true
   - type: input

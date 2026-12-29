@@ -50,13 +50,15 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
-            echo 'Rust panic 只记录版本、系统、架构和源码位置。发布流程已移除调试符号归档。'
+            echo '下载每次最多读取 64 KiB，分片发送上限为 32 KiB。高并发且受全站带宽限制时，按 8 毫秒对齐较长的等待，减少 CPU 唤醒。'
+            echo
+            echo '全站下载并发默认 0（不限），带宽仍为 100 Mbps。保留已保存的限制。回退旧版前，请先把已保存的全站并发 0 改为正数。'
             echo
             echo "[反馈问题](https://github.com/$GITHUB_REPOSITORY/issues/new?template=bug_report.yml) 时请附上复现步骤。分享日志前请移除敏感信息。"
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.8 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
+            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.9 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
             echo
             echo '### SHA-256'
             echo '```text'

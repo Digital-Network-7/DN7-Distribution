@@ -4,17 +4,20 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use std::io::SeekFrom;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    io::{Read, SeekFrom},
     net::IpAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncSeekExt;
 
 use sha2::{Digest, Sha256};
 
+const READ_BLOCK: usize = 64 * 1024;
+const SEND_CHUNK: usize = 32 * 1024;
+const WAKE_INTERVAL: Duration = Duration::from_millis(8);
 const RANGE_IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
@@ -130,8 +133,41 @@ impl Meter {
 #[derive(Default)]
 struct Gates {
     global: Bucket,
+    wake_origin: Option<Instant>,
     clients: HashMap<IpAddr, Bucket>,
 }
+impl Gates {
+    fn reserve(
+        &mut self,
+        ip: IpAddr,
+        local: &mut Bucket,
+        n: usize,
+        c: &Settings,
+        now: Instant,
+    ) -> Instant {
+        let site = self.global.reserve(c.mbps, n, now);
+        let client = self
+            .clients
+            .entry(crate::proxy::limit_key(ip))
+            .or_default()
+            .reserve(c.ip_mbps, n, now);
+        let due = site
+            .max(client)
+            .max(local.reserve(c.connection_mbps, n, now));
+        // Only coalesce long site-wide queues. Keep all three reservation clocks exact.
+        if self.global.active < 16 || site != due || site.duration_since(now) < 3 * WAKE_INTERVAL {
+            return due;
+        }
+        let origin = *self.wake_origin.get_or_insert(now);
+        let remainder = due.duration_since(origin).as_nanos() % WAKE_INTERVAL.as_nanos();
+        if remainder == 0 {
+            due
+        } else {
+            due + (WAKE_INTERVAL - Duration::from_nanos(remainder as u64))
+        }
+    }
+}
+
 #[derive(Default)]
 struct Bucket {
     active: u32,
@@ -165,7 +201,7 @@ impl Traffic {
     fn enter(&self, site: &Site, ip: IpAddr, settings: &Settings) -> Result<Permit> {
         let ip = crate::proxy::limit_key(ip);
         let mut gates = self.gates.lock().map_err(|_| INTERNAL)?;
-        if gates.global.active >= settings.max_connections {
+        if settings.max_connections != 0 && gates.global.active >= settings.max_connections {
             return Err(BUSY);
         }
         if gates.clients.len() > 256 {
@@ -196,14 +232,7 @@ impl Traffic {
             .gates
             .lock()
             .map_err(|_| std::io::Error::other("rate limiter unavailable"))?;
-        let now = Instant::now();
-        let a = gates.global.reserve(c.mbps, n, now);
-        let b = gates
-            .clients
-            .entry(crate::proxy::limit_key(ip))
-            .or_default()
-            .reserve(c.ip_mbps, n, now);
-        Ok(a.max(b).max(local.reserve(c.connection_mbps, n, now)))
+        Ok(gates.reserve(ip, local, n, c, Instant::now()))
     }
     pub fn flush(&self, site: &Site) -> Result<()> {
         // Detach the current batch so downloads can continue while SQLite commits.
@@ -413,6 +442,20 @@ impl Drop for SendIdle {
     }
 }
 
+// Read directly into the buffer shared by consecutive HTTP chunks.
+async fn read_block(
+    mut file: std::fs::File,
+    remaining: u64,
+) -> std::io::Result<(std::fs::File, Bytes)> {
+    tokio::task::spawn_blocking(move || {
+        let mut block = vec![0; remaining.min(READ_BLOCK as u64) as usize];
+        file.read_exact(&mut block)?;
+        Ok((file, Bytes::from(block)))
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 pub async fn send(
     site: Site,
     ip: IpAddr,
@@ -430,7 +473,6 @@ pub async fn send(
     if raw.metadata()?.len() != info.len {
         return Err(INTERNAL);
     }
-    let mut file = tokio::fs::File::from_std(raw);
     let etag = format!("\"{}\"", info.digest);
     let mut ranges = h.get_all(header::RANGE).iter();
     let selection = match (ranges.next(), ranges.next()) {
@@ -482,20 +524,31 @@ pub async fn send(
         return builder.body(Body::empty()).map_err(|_| INTERNAL);
     }
     let permit = site.traffic.enter(&site, ip, &c)?;
-    file.seek(SeekFrom::Start(start)).await?;
+    let mut file = if start == 0 {
+        raw
+    } else {
+        let mut file = tokio::fs::File::from_std(raw);
+        file.seek(SeekFrom::Start(start)).await?;
+        file.into_std().await
+    };
     let idle = SendIdle::new(disconnect);
     let stream = async_stream::stream! {
         let _permit = permit;
         let mut remaining = count;
+        let mut block = Bytes::new();
         let mut local = Bucket::default();
         while remaining > 0 {
             idle.waiting(false);
-            let n = remaining.min(32768) as usize;
-            let mut buf = vec![0; n];
-            if let Err(e) = file.read_exact(&mut buf).await {
-                yield Err(e);
-                break
+            if block.is_empty() {
+                match read_block(file, remaining).await {
+                    Ok(next) => (file, block) = next,
+                    Err(e) => {
+                        yield Err(e);
+                        break
+                    }
+                }
             }
+            let n = block.len().min(SEND_CHUNK);
             match site.traffic.admit(ip, &mut local, n, &c) {
                 Ok(at) if at > Instant::now() => tokio::time::sleep_until(at.into()).await,
                 Ok(_) => (),
@@ -513,7 +566,7 @@ pub async fn send(
                 }
             }
             idle.waiting(true);
-            yield Ok(Bytes::from(buf))
+            yield Ok(block.split_to(n))
         }
     };
     builder
@@ -670,6 +723,7 @@ mod tests {
     #[test]
     fn default_bandwidth_limits() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((defaults.max_connections, defaults.per_ip), (0, 12));
         assert_eq!(defaults.ip_mbps, 30);
         assert_eq!((defaults.mbps, defaults.connection_mbps), (100, 24));
         let now = Instant::now();
@@ -681,6 +735,64 @@ mod tests {
         assert_eq!(
             (saved.mbps, saved.ip_mbps, saved.connection_mbps),
             (0, 0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn read_blocks_stop_at_the_requested_range() {
+        use std::io::{Seek, Write};
+
+        let mut file = tempfile::tempfile().unwrap();
+        let data: Vec<_> = (0..=250u8).cycle().take(140_000).collect();
+        file.write_all(&data).unwrap();
+        file.seek(SeekFrom::Start(17)).unwrap();
+        let (file, first) = read_block(file, 65_549).await.unwrap();
+        assert_eq!(&first[..], &data[17..65_553]);
+        let (mut file, tail) = read_block(file, 13).await.unwrap();
+        assert_eq!(&tail[..], &data[65_553..65_566]);
+        assert_eq!(file.stream_position().unwrap(), 65_566);
+        file.set_len(65_567).unwrap();
+        assert_eq!(
+            read_block(file, 2).await.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn only_long_site_wide_waits_are_rounded_up_without_changing_budgets() {
+        let now = Instant::now();
+        let ip = [192, 0, 2, 1].into();
+        let ms = Duration::from_millis;
+        let settings = Settings::default();
+        let mut gates = Gates::default();
+        let mut local = Bucket::default();
+        gates.global.active = 16;
+        gates.global.next = Some(now + ms(25));
+        let first = gates.reserve(ip, &mut local, 12_500, &settings, now);
+        assert_eq!(first, now + ms(32));
+        assert_eq!(gates.global.next, Some(now + ms(26)));
+        let second = gates.reserve(ip, &mut local, 12_500, &settings, now + ms(1));
+        assert_eq!(second, first);
+        assert_eq!(gates.global.next, Some(now + ms(27)));
+
+        for (active, delay, expected) in [(15, 25, 25), (16, 23, 23), (16, 24, 24), (16, 32, 32)] {
+            gates.global.active = active;
+            gates.global.next = Some(now + ms(delay));
+            assert_eq!(
+                gates.reserve(ip, &mut local, 1, &settings, now),
+                now + ms(expected)
+            );
+        }
+        gates.global.next = Some(now + ms(25));
+        local.next = Some(now + ms(27));
+        assert_eq!(
+            gates.reserve(ip, &mut local, 1, &settings, now),
+            now + ms(27)
+        );
+        gates.clients.get_mut(&ip).unwrap().next = Some(now + ms(29));
+        assert_eq!(
+            gates.reserve(ip, &mut local, 1, &settings, now),
+            now + ms(29)
         );
     }
 

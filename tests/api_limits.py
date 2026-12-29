@@ -40,6 +40,9 @@ def settings(d):
         s.login()
         initial = s.call(SETTINGS)
         assert DEFAULTS.items() <= initial.items(), initial
+        assert (initial['max_connections'], initial['mbps'], initial['per_ip']) == (0, 100, 12)
+        for invalid in [dict(max_connections=10001), dict(per_ip=0)]:
+            s.call(SETTINGS, {**initial, **invalid}, 'PUT', expect=422)
         for invalid in [dict(api_rps=1000001), dict(api_ip_rps=-1),
                         dict(api_ip_burst=0), dict(api_ip_burst=1000001),
                         dict(api_rps=0.5), dict(per_ip=2)]:
@@ -54,6 +57,12 @@ def settings(d):
     with running(d) as s:
         s.login()
         assert s.call(SETTINGS) == saved
+        assert saved['max_connections'] == 29
+        s.call(SETTINGS, dict(card='limits', max_connections=0, mbps=100,
+                             per_ip=4, ip_mbps=18, connection_mbps=9), 'PATCH')
+    with running(d) as s:
+        s.login()
+        assert s.call(SETTINGS) == {**saved, 'max_connections':0, 'mbps':100}
 
 
 def routes(d):

@@ -9,8 +9,8 @@ A self-contained software download site with an embedded admin console, project-
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. File signatures require v0.1.5 or later and database schema v4.
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.9-linux-x86_64
-./dn7-distribution-v0.1.9-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.10-linux-x86_64
+./dn7-distribution-v0.1.10-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.
@@ -34,7 +34,7 @@ cp -n config.example.toml config.toml
 
 Initialize once with a 12–256 byte password entered at the prompt or via standard input. The initial username is `admin` unless you append `--username <name>` to the init command. Sign in with both the username and password. Change either under 设置 → 账号与密码 using your current password. Saving signs out every session.
 
-Open [the admin console](http://127.0.0.1:8080/admin/), create a project such as `xxx` and upload files under `v1.0.0`. Visit [the public directory](http://127.0.0.1:8080/) to download them. Visitors share one URL across 21 locales with an English fallback. Downloads support HEAD, single byte ranges, SHA-256 and configurable bandwidth and concurrency limits. Default download limits are 100 Mbps site-wide, 30 Mbps shared by each IP and 24 Mbps per connection. Set the limit to 0 for unlimited bandwidth.
+Open [the admin console](http://127.0.0.1:8080/admin/), create a project such as `xxx` and upload files under `v1.0.0`. Visit [the public directory](http://127.0.0.1:8080/) to download them. Visitors share one URL across 21 locales with an English fallback. Downloads support HEAD, single byte ranges, SHA-256 and configurable bandwidth and concurrency limits. By default, the site allows unlimited concurrent downloads (0) and up to 12 per IP. Bandwidth defaults to 100 Mbps site-wide, 30 Mbps per IP and 24 Mbps per connection. Set a bandwidth limit to 0 to disable it.
 
 The console is in Chinese. Use 项目 for projects, 手动发布 to publish manually, 管理 Key for project keys and 设置 for settings. Manual hashing requires HTTPS or loopback and supports up to 512 MiB per file. The streaming API supports up to 64 GiB per file. Disabled projects hide existing downloads. Removing a release reserves its version for the life of the project. Projects require a directory path and a description. To permanently delete a project, choose 编辑项目 → 删除项目, type the directory path and confirm. Keys, versions, files and project statistics are removed. The path can be reused. Site totals and audit history are retained.
 

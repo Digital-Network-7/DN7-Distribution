@@ -719,7 +719,7 @@ function settings(s, account, proxy) {
       <input name="${name}" value="${s[name]}" required type="number" min="${min}" max="${max}">
       <span>${unit}</span></span></label>`
   const limitFields = `<div class="grid limits">
-    ${limitField('max_connections','全站并发','个',1,10000)}
+    ${limitField('max_connections','全站并发（0 为不限）','个',0,10000)}
     ${limitField('mbps','全站带宽','Mbps')}
     ${limitField('per_ip','单 IP 并发','个',1,10000)}
     ${limitField('ip_mbps','单 IP 带宽','Mbps')}
