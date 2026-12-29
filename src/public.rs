@@ -51,6 +51,7 @@ struct Release {
     files: BTreeMap<String, FileInfo>,
 }
 pub struct Catalog {
+    pub(crate) resolutions: crate::resolve::Index,
     metadata: BTreeMap<String, axum::body::Bytes>,
     pub purge: Vec<(String, Option<i64>)>,
     config: Settings,
@@ -62,6 +63,7 @@ impl Catalog {
     pub fn load(db: &rusqlite::Connection) -> Result<Self> {
         let mut catalog = Self {
             metadata: BTreeMap::new(),
+            resolutions: crate::resolve::load(db)?,
             config: settings(db)?,
             purge: Vec::new(),
             index: Vec::new(),

@@ -156,6 +156,16 @@ fn router(s: Site) -> Router {
             asset("image/svg+xml", include_str!("../web/public/directory.svg")),
         )
         .layer(middleware::from_fn_with_state(s.clone(), remote))
+        // Public, credential-free reads. Keep them outside the transport gate
+        // used by authenticated endpoints, including on plain HTTP mirrors.
+        .route(
+            "/api/v1/projects/{project}/resolve",
+            get(crate::resolve::answer),
+        )
+        .route(
+            "/api/v1/projects/{project}/resolve.sig",
+            get(crate::resolve::answer),
+        )
         .layer(middleware::from_fn(response_headers))
         .with_state(s)
 }
@@ -214,6 +224,11 @@ pub async fn serve(
         let _ = tokio::signal::ctrl_c().await;
     };
 
+    crate::resolve::invalidate_old_origin(
+        &store,
+        server.public_origin.as_deref().unwrap_or_default(),
+    )
+    .map_err(|e| io::Error::other(e.1))?;
     let readers = Readers::open(&store.root).map_err(|e| io::Error::other(e.1))?;
     let catalog = readers
         .run(public::Catalog::load)

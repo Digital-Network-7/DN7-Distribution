@@ -12,7 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const KEY: &str = "signing.key";
-const INVALID: Error = Error(
+pub(crate) const INVALID: Error = Error(
     axum::http::StatusCode::CONFLICT,
     "signature or metadata verification failed",
 );
@@ -107,7 +107,7 @@ fn write_seed(root: &Path, bytes: &[u8]) -> Result<()> {
     crate::releases::sync_dir(root)
 }
 
-struct Signer {
+pub(crate) struct Signer {
     key: Ed25519KeyPair,
     id: String,
 }
@@ -127,7 +127,7 @@ impl Signer {
         }
         Ok(Self { key, id })
     }
-    fn sign(&self, mut record: Value) -> (String, String) {
+    pub(crate) fn sign(&self, mut record: Value) -> (String, String) {
         record["format"] = json!(1);
         record["key_id"] = json!(self.id);
         record["algorithm"] = json!("Ed25519");
@@ -147,7 +147,7 @@ fn text(v: &Value) -> Result<&str> {
 fn parse(v: &str) -> Result<Value> {
     serde_json::from_str(v).map_err(|_| INVALID)
 }
-fn verify(trusted: &Value, body: &str, sig: &str, kind: &str) -> Result<Value> {
+pub(crate) fn verify(trusted: &Value, body: &str, sig: &str, kind: &str) -> Result<Value> {
     let envelope = parse(sig)?;
     if trusted["format"] != 1 {
         return Err(INVALID);
@@ -211,7 +211,7 @@ fn manifest(db: &Connection, id: &str) -> Result<Value> {
     record["type"] = json!("manifest");
     record["files"] = rows(
         db,
-        "SELECT path,bytes,sha256 FROM files WHERE release=? ORDER BY path",
+        "SELECT path,bytes,sha256,os,arch FROM files WHERE release=? ORDER BY path",
         [id],
     )?
     .into();
@@ -227,12 +227,39 @@ fn sign_manifest(db: &Connection, key: &Signer, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn sign_pointers(db: &Connection, key: &Signer, project: Option<&str>) -> Result<()> {
+pub fn upgrade(db: &Connection, server: &crate::config::Server) -> Result<()> {
+    checked_time(db)?;
+    let key = Signer::open(&server.data_dir, db)?;
+    {
+        let mut update = db.prepare("UPDATE files SET os=?,arch=? WHERE id=?")?;
+        // Iterate immutable primary keys, including incomplete batches. The old
+        // request digest remains valid because omitted fields are not serialized.
+        let mut q = db.prepare("SELECT id,path FROM files ORDER BY id")?;
+        let mut cursor = q.query([])?;
+        while let Some(f) = cursor.next()? {
+            let path: String = f.get(1)?;
+            let (os, arch) = crate::platform::infer(&path);
+            update.execute(params![os, arch, f.get::<_, String>(0)?])?;
+        }
+    }
+    for r in rows(db, "SELECT id FROM releases WHERE status='published'", [])? {
+        sign_manifest(db, &key, text(&r["id"])?)?;
+    }
+    sign_pointers(
+        db,
+        &key,
+        None,
+        server.public_origin.as_deref().unwrap_or_default(),
+    )
+}
+
+fn sign_pointers(db: &Connection, key: &Signer, project: Option<&str>, origin: &str) -> Result<()> {
     let time = checked_time(db)?;
     let expires = time / 1000 + TTL;
     let list=rows(db,"SELECT p.project,p.name,p.target version,p.sequence,m.digest manifest_sha256
         FROM pointers p LEFT JOIN releases r ON r.project=p.project AND r.version=p.target AND r.status='published'
         LEFT JOIN manifests m ON m.release=r.id WHERE (?1 IS NULL OR p.project=?1)",[project])?;
+    let mut projects = std::collections::BTreeSet::new();
     for mut item in list {
         if !item["version"].is_null() && item["manifest_sha256"].is_null() {
             return Err(INVALID);
@@ -243,21 +270,35 @@ fn sign_pointers(db: &Connection, key: &Signer, project: Option<&str>) -> Result
         item["expires"] = json!(expires);
         item["type"] = json!("pointer");
         let project = text(&item["project"])?;
+        projects.insert(project.to_owned());
         let name = text(&item["name"])?;
         let (doc, sig) = key.sign(item.clone());
         db.execute("UPDATE pointers SET sequence=?,expires=?,document=?,signature=? WHERE project=? AND name=?",
             params![sequence,expires,doc,sig,project,name])?;
     }
+    for project in projects {
+        crate::resolve::rebuild(db, key, &project, origin)?;
+    }
     Ok(())
 }
 
-pub fn sign(db: &Connection, root: &Path, project: &str, release: Option<&str>) -> Result<()> {
+pub fn sign(
+    db: &Connection,
+    server: &crate::config::Server,
+    project: &str,
+    release: Option<&str>,
+) -> Result<()> {
     checked_time(db)?;
-    let signer = Signer::open(root, db)?;
+    let signer = Signer::open(&server.data_dir, db)?;
     if let Some(id) = release {
         sign_manifest(db, &signer, id)?;
     }
-    sign_pointers(db, &signer, Some(project))
+    sign_pointers(
+        db,
+        &signer,
+        Some(project),
+        server.public_origin.as_deref().unwrap_or_default(),
+    )
 }
 
 pub fn renew(site: &Site) -> Result<()> {
@@ -270,7 +311,14 @@ pub fn renew(site: &Site) -> Result<()> {
     })? {
         return Ok(());
     }
-    site.catalog_change(|db| sign_pointers(db, &Signer::open(&site.store.root, db)?, None))
+    site.catalog_change(|db| {
+        sign_pointers(
+            db,
+            &Signer::open(&site.store.root, db)?,
+            None,
+            site.server.public_origin.as_deref().unwrap_or_default(),
+        )
+    })
 }
 pub fn verify_mirror(
     root: &Path,
@@ -319,34 +367,8 @@ pub fn verify_mirror(
     {
         return Err(INVALID);
     }
-    use sha2::{Digest, Sha256};
     for f in release["files"].as_array().ok_or(INVALID)? {
-        let mut path = dir.clone();
-        for part in text(&f["path"])?.split('/') {
-            if !safe(part) {
-                return Err(BAD);
-            }
-            path.push(part);
-            if path.is_symlink() {
-                return Err(BAD);
-            }
-        }
-        let mut file = existing_file(&path)?;
-        let mut hash = Sha256::new();
-        use std::io::Read;
-        let mut len = 0u64;
-        let mut bytes = [0u8; 65536];
-        loop {
-            let count = file.read(&mut bytes)?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&bytes[..count]);
-            len += count as u64;
-        }
-        if f["bytes"] != len || f["sha256"] != hex(&hash.finalize()) {
-            return Err(INVALID);
-        }
+        crate::verify_platform::verify_file(&dir, f)?;
     }
     Ok(())
 }

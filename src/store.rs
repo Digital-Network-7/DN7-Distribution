@@ -205,7 +205,7 @@ pub struct Store {
 }
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
-        Self::connect(root, false)
+        Self::connect(root, false, None)
     }
 
     pub fn maintenance_lock(root: &Path) -> Result<File> {
@@ -219,10 +219,23 @@ impl Store {
         if !root.join("distribution.sqlite3").is_file() {
             return Err(MISSING);
         }
-        Self::connect(root, true)
+        Self::connect(root, true, None)
     }
 
-    fn connect(root: &Path, concurrent: bool) -> Result<Self> {
+    pub fn migrate(server: &crate::config::Server) -> Result<()> {
+        let root = &server.data_dir;
+        if !root.join("distribution.sqlite3").is_file() {
+            return Err(MISSING);
+        }
+        Self::connect(root, false, Some(server))?;
+        Ok(())
+    }
+
+    fn connect(
+        root: &Path,
+        concurrent: bool,
+        migrate: Option<&crate::config::Server>,
+    ) -> Result<Self> {
         directory(root)?;
         let guard = lock_file(&root.join("site.lock"))?;
         let online = match guard.try_lock() {
@@ -235,6 +248,9 @@ impl Store {
         if path.is_symlink() {
             return Err(BAD);
         }
+        if new && migrate.is_some() {
+            return Err(MISSING);
+        }
         let mut db = Connection::open(&path)?;
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
@@ -242,12 +258,13 @@ impl Store {
         if new {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(include_str!("v2.sql"))?;
             crate::signing::initialize(&tx, root)?;
             tx.commit()?;
         }
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if app != 0x444E3744 || version != 1 {
+        if app != 0x444E3744 || !matches!(version, 1 | 2) {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "incompatible database, use a fresh DN7 Distribution data directory",
@@ -265,6 +282,12 @@ impl Store {
                 "obsolete projects.description column, see the deployment guide before upgrading",
             ));
         }
+        if version == 1 && migrate.is_none() {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "database v1 requires a backup and explicit migrate --config before startup",
+            ));
+        }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(Error(StatusCode::CONFLICT, "WAL unavailable"));
@@ -272,6 +295,22 @@ impl Store {
         settings(&db)?;
         for n in ["staging", "releases", "uploads"] {
             directory(&root.join(n))?;
+        }
+        if let Some(server) = migrate
+            && version == 1
+        {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("v2.sql"))?;
+            crate::signing::upgrade(&tx, server)?;
+            let valid: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |r| r.get(0),
+            )?;
+            if !valid {
+                return Err(INTERNAL);
+            }
+            tx.commit()?;
         }
         Ok(Self {
             root: root.to_owned(),

@@ -5,12 +5,15 @@ mod auth;
 mod config;
 mod download;
 mod ops;
+mod platform;
 mod proxy;
 mod public;
 mod quota;
 mod releases;
+mod resolve;
 mod signing;
 mod store;
+mod verify_platform;
 mod versions;
 
 use std::{
@@ -22,7 +25,7 @@ use std::{
 use store::{BAD, Result, Store};
 use zeroize::Zeroizing;
 
-const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup> --config <path>\n       dn7-distribution init --config <path> [--username <name>]\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--min-sequence <n>]";
+const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup|migrate> --config <path>\n       dn7-distribution init --config <path> [--username <name>]\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--platform <os> <arch>] [--min-sequence <n>]";
 
 fn read_password_hash() -> Result<String> {
     let interactive = io::stdin().is_terminal();
@@ -89,17 +92,35 @@ async fn main() -> ExitCode {
         && mode == "verify"
         && flag == "--public-key"
     {
-        let minimum = match rest {
-            [] => Some(0),
-            [opt, n] if opt == "--min-sequence" => n
-                .to_str()
-                .and_then(|s| s.parse::<i64>().ok())
-                .filter(|v| *v >= 0),
-            _ => None,
+        let verify = || -> Result<()> {
+            let p = project.to_str().ok_or(BAD)?;
+            let v = version.to_str().ok_or(BAD)?;
+            let (options, minimum) = match rest {
+                [options @ .., opt, n] if opt == "--min-sequence" => (
+                    options,
+                    n.to_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .filter(|n| *n >= 0)
+                        .ok_or(BAD)?,
+                ),
+                _ => (rest, 0),
+            };
+            let (dir, keys) = (Path::new(mirror), Path::new(key));
+            match options {
+                [] => signing::verify_mirror(dir, keys, p, v, minimum),
+                [opt, os, arch] if opt == "--platform" => verify_platform::verify_platform(
+                    dir,
+                    keys,
+                    p,
+                    v,
+                    os.to_str().ok_or(BAD)?,
+                    arch.to_str().ok_or(BAD)?,
+                    minimum,
+                ),
+                _ => Err(BAD),
+            }
         };
-        if let (Some(p), Some(v), Some(m)) = (project.to_str(), version.to_str(), minimum)
-            && signing::verify_mirror(Path::new(mirror), Path::new(key), p, v, m).is_ok()
-        {
+        if verify().is_ok() {
             println!("verify OK");
             return ExitCode::SUCCESS;
         }
@@ -135,7 +156,7 @@ async fn main() -> ExitCode {
                     || (extra.is_empty()
                         && matches!(
                             mode.to_str(),
-                            Some("check" | "serve" | "init" | "cleanup")
+                            Some("check" | "serve" | "init" | "cleanup" | "migrate")
                         ))) =>
         {
             (mode.to_str().unwrap(), Path::new(path), extra)
@@ -183,6 +204,7 @@ async fn main() -> ExitCode {
             extra.get(1).map_or("admin", |v| v.to_str().unwrap_or("")),
         ),
         "cleanup" => ops::cleanup(root),
+        "migrate" => Store::migrate(&server),
         _ => unreachable!(),
     };
     match result {

@@ -104,6 +104,16 @@ dialog [data-task=deleteProject] { margin-right: auto; border-color: currentColo
 dialog [name=confirm] { font-family: ui-monospace,monospace }
 dialog .list code { display: block; color: var(--muted); background: var(--soft); padding: 9px; border-radius: 7px; margin-top: 8px; user-select: all }
 dialog .list p { font-size: 13px }
+.file-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.file-heading b { min-width: 0 }
+.file-heading button { flex: none }
+dialog .list .file-platform { color: var(--heading); margin-block: 4px }
+.platform-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(160px,100%),1fr)); gap: 10px 14px; margin: 8px 0 12px }
+.platform-fields label { margin: 0 }
+#upload-platforms { margin: 14px 0 }
+#upload-platforms summary { width: fit-content; cursor: pointer; color: var(--blue) }
+#upload-platforms p { margin-block: 6px 12px; font-size: 13px }
+#upload-platforms .list { padding-bottom: 0 }
 dialog::backdrop { background: #14253a66; backdrop-filter: blur(4px) }
 dialog .actions { margin-top: 20px; justify-content: flex-end }
 #secret { margin-bottom: 12px }

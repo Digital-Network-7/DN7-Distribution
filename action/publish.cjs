@@ -53,7 +53,49 @@ async function collect(workspace, input) {
   return entries
 }
 
-async function verifyPublication(batch, entries, version, channel, pinned, request, origin, sleep) {
+const platforms = {
+  os: ['windows','linux','macos','android','ios','freebsd','openbsd','netbsd','dragonfly',
+    'solaris','illumos','aix','haiku'],
+  arch: ['x86_64','aarch64','x86','arm','riscv64','riscv32','loongarch64','powerpc',
+    'powerpc64','s390x','mips','mips64','wasm32','wasm64','sparc64']
+}
+
+function applyPlatforms(entries, input) {
+  if (!input) return
+  let overrides
+  try { overrides = JSON.parse(input) }
+  catch { throw new PublishError('Invalid platforms JSON') }
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  check(object(overrides), 'Invalid platforms input: expected a JSON object')
+  for (const [name,fields] of Object.entries(overrides)) {
+    const entry = entries.get(name)
+    check(entry, 'Invalid platforms path: expected a release-relative file path')
+    check(object(fields), 'Invalid platforms entry: expected an object with os or arch')
+    for (const [field,value] of Object.entries(fields)) {
+      check(Object.hasOwn(platforms,field) && (value===null || platforms[field].includes(value)),
+        'Invalid platforms field or value')
+      entry[field] = value
+    }
+  }
+}
+
+// Only the first response can fill in omitted fields. A legacy server may omit both.
+function verifyFiles(files, expected, allowInference = false) {
+  check(Array.isArray(files) && files.length===expected.size, 'Manifest mismatch')
+  const actual = new Map()
+  for (const file of files) {
+    const entry = expected.get(file?.path)
+    check(entry && !actual.has(file.path) && file.bytes===entry.bytes && file.sha256===entry.sha256,
+      'Manifest mismatch')
+    for (const field of Object.keys(platforms)) {
+      check((allowInference && entry[field]===undefined) || entry[field]===file[field], 'Platform mismatch')
+    }
+    actual.set(file.path,file)
+  }
+  return actual
+}
+
+async function verifyPublication(batch, batchFiles, version, channel, pinned, request, origin, sleep) {
   const trusted = batch.signing_key
   const raw = pinned || trusted?.public_key
   check(/^[a-f0-9]{64}$/.test(raw) && trusted?.public_key === raw, 'Missing or unexpected signing key')
@@ -81,14 +123,9 @@ async function verifyPublication(batch, entries, version, channel, pinned, reque
   check([trusted,sig,signed].every(m => m.key_id===id && m.algorithm==='Ed25519' && m.format===1) &&
     signed.type==='manifest' && signed.project===batch.project && signed.version===version &&
     signed.channel===batch.channel && (!channel || signed.channel===channel) &&
-    signed.published_at===batch.updated && Array.isArray(signed.files) && signed.files.length===entries.size,
+    signed.published_at===batch.updated,
     'Signed release metadata mismatch')
-  const remaining = new Map(entries)
-  for (const file of signed.files) {
-    const entry = remaining.get(file.path)
-    check(entry && entry.bytes===file.bytes && entry.sha256===file.sha256,'Signed artifacts differ from the build')
-    remaining.delete(file.path)
-  }
+  verifyFiles(signed.files,batchFiles)
 }
 
 async function publish(env, request = fetch, sleep = pause) {
@@ -102,7 +139,8 @@ async function publish(env, request = fetch, sleep = pause) {
     server.pathname === '/' && !server.search && !server.hash, 'Use an HTTPS origin')
   check(key && version, 'A project key and version are required')
   const entries = await collect(env.GITHUB_WORKSPACE, env.INPUT_FILES || 'dist/**')
-  const files = [...entries.values()].map(({path,bytes,sha256}) => ({path,bytes,sha256}))
+  applyPlatforms(entries,env.INPUT_PLATFORMS)
+  const files = [...entries.values()].map(({path,bytes,sha256,os,arch}) => ({path,bytes,sha256,os,arch}))
   const validId = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)
   async function api(suffix, entry) {
     let delay = 0
@@ -155,19 +193,20 @@ async function publish(env, request = fetch, sleep = pause) {
     batch = await api('')
     check(!batch.conflict, 'HTTP 409: A concurrent job started another batch')
   }
-  check(validId(batch.id) && batch.files.length === files.length, 'Invalid release response')
+  check(validId(batch.id), 'Invalid release response')
+  let batchFiles = verifyFiles(batch.files,entries,true)
   if (batch.status === 'pending') {
     for (const f of batch.files) {
-      const entry = entries.get(f.path)
-      check(entry && f.sha256 === entry.sha256 && f.bytes === entry.bytes && validId(f.id), 'Manifest mismatch')
-      if (!f.ready) await api('/' + batch.id + '/files/' + f.id, entry)
+      check(validId(f.id), 'Invalid file ID')
+      if (!f.ready) await api('/' + batch.id + '/files/' + f.id, entries.get(f.path))
     }
     batch = await api('/' + batch.id + '/publish')
+    batchFiles = verifyFiles(batch.files,batchFiles)
   }
   check(batch.status === 'published' && /^[a-z0-9-]+$/.test(batch.project) &&
     /^[A-Za-z0-9_+.-]+$/.test(version) && batch.url === '/' + batch.project + '/' + version + '/',
     'Release not confirmed')
-  await verifyPublication(batch,entries,version,channel,env['INPUT_PUBLIC-KEY'],request,server.origin,sleep)
+  await verifyPublication(batch,batchFiles,version,channel,env['INPUT_PUBLIC-KEY'],request,server.origin,sleep)
   const url = server.origin + batch.url
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT,'url=' + url + '\n')
   console.log('Published ' + files.length + ' file(s) at ' + url)

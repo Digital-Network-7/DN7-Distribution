@@ -179,7 +179,7 @@ pub async fn storage(
         )?;
         if !victims.is_empty() {
             erase(db, &project, &victims, "admin")?;
-            after_removal(db, &s.store.root, &project)?;
+            after_removal(db, &s.server, &project)?;
         }
         event(db, "admin", "storage_policy", &project)?;
         Ok(json!({"ok":true}))

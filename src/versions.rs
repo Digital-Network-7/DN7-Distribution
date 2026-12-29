@@ -72,7 +72,7 @@ pub async fn classify(
                 "UPDATE releases SET channel=? WHERE id=?",
                 params![channel, id],
             )?;
-            refresh_release(db, &s.store.root, &id, true)?;
+            refresh_release(db, &s.server, &id, true)?;
             event(
                 db,
                 &grant.owner,
@@ -103,12 +103,12 @@ pub async fn classify(
 pub fn semver(v: &str) -> Option<semver::Version> {
     semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok()
 }
-struct Candidate {
-    version: String,
+pub(crate) struct Candidate {
+    pub(crate) version: String,
     rank: semver::Version,
-    stable: bool,
+    pub(crate) stable: bool,
 }
-fn candidates(db: &Connection, project: &str) -> Result<Vec<Candidate>> {
+pub(crate) fn candidates(db: &Connection, project: &str) -> Result<Vec<Candidate>> {
     let mut st = db.prepare(
         "SELECT version,channel FROM releases WHERE project=? AND status='published'
         AND channel!='none' ORDER BY updated,version",
@@ -159,7 +159,7 @@ pub fn recalculate(db: &Connection, project: &str) -> Result<()> {
             ON CONFLICT(project,name) DO UPDATE SET locked=excluded.locked,target=excluded.target,
                document=CASE WHEN target IS excluded.target THEN document END,
                signature=CASE WHEN target IS excluded.target THEN signature END,
-               expires=CASE WHEN target IS excluded.target THEN expires ELSE 0 END",
+               expires=CASE WHEN target IS excluded.target AND locked IS excluded.locked THEN expires ELSE 0 END",
             params![
                 project,
                 name,
@@ -173,7 +173,7 @@ pub fn recalculate(db: &Connection, project: &str) -> Result<()> {
 
 pub fn refresh_release(
     db: &Connection,
-    root: &std::path::Path,
+    server: &crate::config::Server,
     id: &str,
     published: bool,
 ) -> Result<()> {
@@ -181,26 +181,35 @@ pub fn refresh_release(
         r.get(0)
     })?;
     if !published {
-        return after_removal(db, root, &project);
+        return after_removal(db, server, &project);
     }
     recalculate(db, &project)?;
-    crate::signing::sign(db, root, &project, Some(id))
+    crate::signing::sign(db, server, &project, Some(id))
 }
 
 // Never expose a new target with an old signature. Keep the sequence for renewal.
-pub fn after_removal(db: &Connection, root: &std::path::Path, project: &str) -> Result<()> {
+pub fn after_removal(db: &Connection, server: &crate::config::Server, project: &str) -> Result<()> {
     recalculate(db, project)?;
-    if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pointers WHERE project=? AND document IS NULL)",
-        [project],
-        |r| r.get::<_, bool>(0),
-    )? {
+    // A compatible fallback can be removed without moving the project-wide pointer.
+    // Hide it before the signing savepoint so even a failed renewal cannot serve it.
+    let affected=db.execute("DELETE FROM resolutions WHERE project=?1 AND NOT EXISTS(
+        SELECT 1 FROM releases r WHERE r.project=?1 AND r.version=resolutions.version AND r.status='published')",[project])?;
+    if affected > 0 {
+        db.execute("UPDATE pointers SET expires=0 WHERE project=?", [project])?;
+    }
+    if affected == 0
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pointers WHERE project=? AND (document IS NULL OR expires=0))",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Ok(());
     }
     // A failure partway through signing must not undo the removal or leave
     // partially updated pointers. expires=0 lets the renewal task retry.
     db.execute_batch("SAVEPOINT sign_after_removal")?;
-    if let Err(error) = crate::signing::sign(db, root, project, None) {
+    if let Err(error) = crate::signing::sign(db, server, project, None) {
         db.execute_batch("ROLLBACK TO sign_after_removal")?;
         eprintln!("pointer signing deferred for {project}: {}", error.1);
     }
@@ -265,7 +274,7 @@ pub async fn pin(
             params![project, name, version],
         )?;
         recalculate(db, &project)?;
-        crate::signing::sign(db, &s.store.root, &project, None)?;
+        crate::signing::sign(db, &s.server, &project, None)?;
         event(
             db,
             "admin",

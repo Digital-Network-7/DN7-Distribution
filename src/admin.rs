@@ -31,6 +31,10 @@ pub fn routes() -> Router<Site> {
             "/projects/{project}",
             put(edit_project).delete(delete_project),
         )
+        .route(
+            "/releases/{id}/files/{file}/platform",
+            put(crate::releases::set_platform),
+        )
         .route("/releases/{id}/channel", put(crate::versions::classify))
         .route("/keys", get(keys).post(create_key))
         .route("/keys/{id}", post(key_action))

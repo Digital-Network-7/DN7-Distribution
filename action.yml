@@ -27,6 +27,9 @@ inputs:
     description: Workspace-relative artifact glob, one pattern per line
     required: false
     default: 'dist/**'
+  platforms:
+    description: JSON object keyed by release-relative path. Omit os or arch for server detection, or set it to null to clear it.
+    required: false
 outputs:
   url:
     description: Public HTTPS URL of the published version

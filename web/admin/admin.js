@@ -133,7 +133,7 @@ function form(node, fn) {
 function close() { dialog.close(); dialog.replaceChildren() }
 dialog.oncancel = e => {
   e.preventDefault()
-  if (!$('dialog [data-task=close]:disabled')) close()
+  $('dialog [data-task=close]')?.click()
 }
 function modal(title, html, label, fn, destructive = false) {
   close()
@@ -143,7 +143,10 @@ function modal(title, html, label, fn, destructive = false) {
     ${label ? `<button type="submit" class="${destructive ? 'destructive' : 'primary'}">${label}</button>` : ''}</div></form>`
   if (fn) form($('dialog form'), fn)
   else $('dialog form').onsubmit = e => e.preventDefault()
+  const cancel = $('dialog [data-task=close]')
+  cancel.onclick = close
   dialog.showModal()
+  return cancel
 }
 function login() {
   trends.disconnect()
@@ -418,24 +421,101 @@ function deleteProject(p) {
   submit.disabled = true
   input.oninput = () => { submit.disabled = input.value !== p.slug }
 }
+const systems = {
+  windows:'Windows', linux:'Linux', macos:'macOS', android:'Android', ios:'iOS', freebsd:'FreeBSD',
+  openbsd:'OpenBSD', netbsd:'NetBSD', dragonfly:'DragonFly BSD', solaris:'Solaris', illumos:'illumos',
+  aix:'AIX', haiku:'Haiku'
+}
+const architectures = ['x86_64','aarch64','x86','arm','riscv64','riscv32','loongarch64',
+  'powerpc','powerpc64','s390x','mips','mips64','wasm32','wasm64','sparc64']
+function platformFields(file = {}) {
+  const select = (name, label, values) => {
+    const value = file[name] === null ? 'none' : file[name] || 'auto'
+    const options = [['auto','自动识别'],['none','清空'],...values].map(([key,text]) =>
+      `<option value="${key}" ${key === value ? 'selected' : ''}>${text}</option>`).join('')
+    return `<label>${label}${dropdown('name="'+name+'"',options)}</label>`
+  }
+  return `<div class="platform-fields">${select('os','系统',Object.entries(systems))}
+    ${select('arch','架构',architectures.map(a => [a,a]))}</div>`
+}
+function platformData(os, arch) {
+  const choice = value => value === 'auto' ? undefined : value === 'none' ? null : value
+  return { os:choice(os), arch:choice(arch) }
+}
+function releaseFiles(r, focus) {
+  const published = r.status === 'published'
+  const directory = selected.enabled && published ? outside(r.url,'打开下载目录') : ''
+  modal(r.version, directory + r.files.map((f,i) => `<div class="list">
+    <div class="file-heading"><b id="file-${i}"><bdi>${escapeHtml(f.path)}</bdi></b>
+      ${published ? `<button type="button" class="link" aria-describedby="file-${i}" data-edit-file="${i}">${icon('edit')}编辑</button>` : ''}</div>
+    <p class="file-platform">系统 ${escapeHtml(systems[f.os] || '未指定')} · 架构 ${escapeHtml(f.arch || '未指定')}</p>
+    <p>${size(f.bytes)} · ${f.ready ? '已接收' : '未存储'} · SHA-256</p><code>${escapeHtml(f.sha256)}</code></div>`).join(''))
+  for (const edit of dialog.querySelectorAll('[data-edit-file]')) {
+    const file = r.files[edit.dataset.editFile]
+    edit.onclick = () => editPlatform(r,file)
+    if (file.id === focus) edit.focus()
+  }
+}
+function editPlatform(r,file) {
+  const cancel = modal('编辑文件平台', `<p class="target"><bdi>${escapeHtml(file.path)}</bdi></p>
+    ${platformFields(file)}<p>自动识别会按文件名重新判断，清空后该项留空。</p>`,
+    '保存平台', async ({os,arch}) => {
+      cancel.disabled = true
+      try {
+        const result = await api('/releases/'+r.id+'/files/'+file.id+'/platform',platformData(os,arch),'PUT')
+        if (cancel.isConnected) releaseFiles(result,file.id)
+      } finally { cancel.disabled = false }
+    })
+  cancel.onclick = () => releaseFiles(r,file.id)
+}
+const uploadPath = file => file.webkitRelativePath?.split('/').slice(1).join('/') || file.name
+function uploadPlatforms() {
+  const panel = $('#upload-platforms')
+  const inputs = [...dialog.querySelectorAll('input[type=file]')]
+  let initialized = false
+  function update() {
+    if (!panel.isConnected) return
+    panel.hidden = !inputs.some(input => input.files.length)
+    // Keep both lists aligned with FormData even if one source changes while collapsed.
+    if (!initialized && !panel.open) return
+    initialized = true
+    for (const input of inputs) {
+      const list = $('#'+input.name+'-platforms')
+      if (list.childElementCount) continue
+      list.innerHTML = Array.from(input.files, file => {
+        const path = escapeHtml(uploadPath(file))
+        return `<div class="list" role="group" aria-label="${path}"><bdi>${path}</bdi>${platformFields()}</div>`
+      }).join('')
+    }
+  }
+  panel.ontoggle = update
+  for (const input of inputs) input.onchange = () => {
+    $('#'+input.name+'-platforms').replaceChildren()
+    update()
+  }
+}
 async function upload() {
   const project = selected.slug
   modal('手动发布',`<p class="target">所属项目　${scope(selected)}</p>` + field('version','版本号，例如 v1.0.0') + channelSelect() +
     field('files','选择文件（可多选）','','type=file multiple') +
     field('folder','或选择目录（保留内部层级）','','type=file webkitdirectory multiple') +
-    '<p id="progress">文件全部校验成功后才公开。重试请选择相同版本与文件。</p>', '确认发布', async ({version,channel},data) => {
+    `<details id="upload-platforms" hidden><summary>系统与架构（选填）</summary>
+      <p>默认按文件名自动识别，选择“清空”可留空。</p>
+      <div id="files-platforms"></div><div id="folder-platforms"></div></details>
+    <p id="progress">文件全部校验成功后才公开。重试时请保持版本、文件和平台设置一致。</p>`, '确认发布', async ({version,channel},data) => {
       const pending = [...data.getAll('files'), ...data.getAll('folder')].filter(f => f.name)
       if (!pending.length) throw Error('请选择文件或目录')
       if (!crypto.subtle) throw Error('手动发布需要 HTTPS 或本机回环地址')
       const progress = $('#progress')
       const files = [], blobs = new Map()
-      for (const f of pending) {
+      const os = data.getAll('os'), arch = data.getAll('arch')
+      for (const [i,f] of pending.entries()) {
         progress.textContent = '正在校验 · ' + f.name
         if (f.size > 512 * 1024 ** 2) throw Error('浏览器单文件上限 512 MiB，大文件请用 Action 或 API')
-        const path = f.webkitRelativePath?.split('/').slice(1).join('/') || f.name
+        const path = uploadPath(f)
         const digest = await crypto.subtle.digest('SHA-256', await f.arrayBuffer())
         const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('')
-        files.push({ path, bytes: f.size, sha256 })
+        files.push({ path, bytes: f.size, sha256, ...platformData(os[i],arch[i]) })
         blobs.set(path, f)
       }
       if (!progress.isConnected) return
@@ -454,6 +534,7 @@ async function upload() {
       close()
       await show('projects', project)
     })
+  uploadPlatforms()
 }
 function keyPage() {
   main.innerHTML = heading(titles.keys)
@@ -753,7 +834,6 @@ function proxyForm(proxy) {
 }
 async function action(task,id) {
   switch (task) {
-    case 'close': return close()
     case 'new': return editProject()
     case 'keep': case 'unkeep': {
       const slug=selected.slug
@@ -873,10 +953,7 @@ async function action(task,id) {
             await show('projects',r.project)
           }, true)
       }
-      const directory = selected.enabled && r.status === 'published' ? outside(path,'打开下载目录') : ''
-      modal(r.version, directory + r.files.map(f => `<div class="list"><b>${escapeHtml(f.path)}</b>
-        <p>${size(f.bytes)} · ${f.ready ? '已接收' : '未存储'} · SHA-256</p><code>${escapeHtml(f.sha256)}</code></div>`).join(''))
-      return
+      return releaseFiles(r)
     }
   }
 }

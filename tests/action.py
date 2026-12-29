@@ -27,11 +27,12 @@ def test(d):
         origin='https://'+s.host
         workspace=d/'workspace'
         workspace.mkdir()
-        def run(ok=True, pattern='dist/**', server=origin, version='v1', script=ACTION, replace=False, channel="", pinned="", expected=""):
+        def run(ok=True, pattern='dist/**', server=origin, version='v1', script=ACTION, replace=False,
+                channel="", pinned="", expected="", platforms=""):
             env={**os.environ,'GITHUB_WORKSPACE':str(workspace),'GITHUB_OUTPUT':str(d/'out'),
                  'NODE_EXTRA_CA_CERTS':str(d/'cert.pem'),'INPUT_API-KEY':token['key'],
                  'INPUT_REPLACE-PENDING':str(replace).lower(),'INPUT_FILES':pattern,'INPUT_SERVER':server,'INPUT_VERSION':version,'INPUT_CHANNEL':channel,'INPUT_PUBLIC-KEY':pinned,
-                 'INPUT_EXPECTED-PROJECT':expected}
+                 'INPUT_EXPECTED-PROJECT':expected,'INPUT_PLATFORMS':platforms}
             p=subprocess.run(['node',str(script)],cwd=workspace,env=env,timeout=35,capture_output=True,text=True)
             assert token['key'] not in p.stdout+p.stderr
             assert (p.returncode==0)==ok, p.stdout+p.stderr
@@ -51,10 +52,17 @@ def test(d):
         run(pinned=s.call('/.well-known/dn7-distribution.json')['keys'][0]['public_key'])
         run(False,pinned='0'*64)
         run(False,script=Path(__file__).with_name('tamper.cjs').resolve())
+        run(script=Path(__file__).with_name('platforms.cjs').resolve())
         assert (d/'out').read_text()==('url='+origin+'/xxx/v1/\n')*2
         assert len(s.call('/admin/api/releases'))==1
         assert s.call('/xxx/v1/linux/app')==b'linux/app'
         assert s.call('/xxx/v1/windows/app.exe')==b'windows/app.exe'
+        platforms='{"linux/app":{"os":"macos","arch":"aarch64"},"windows/app.exe":{"os":null}}'
+        run(version='platforms',platforms=platforms)
+        run(version='platforms',platforms=platforms)
+        signed={f['path']:f for f in s.call('/xxx/platforms/manifest.json')['files']}
+        assert signed['linux/app']['os']=='macos' and signed['linux/app']['arch']=='aarch64'
+        assert signed['windows/app.exe']['os'] is None
         (workspace/'dist'/'empty').touch()
         run(version='v-empty',channel='none')
         assert next(r for r in s.call('/admin/api/releases') if r['version']=='v-empty')['channel']=='none'

@@ -1,4 +1,5 @@
 //! The admin and automation endpoints share one immutable release catalog.
+use crate::platform::{PlatformField, PlatformInput};
 use crate::{
     auth::{Actor, Grant},
     store::*,
@@ -33,6 +34,10 @@ struct Item {
     path: String,
     bytes: u64,
     sha256: String,
+    #[serde(default, skip_serializing_if = "PlatformField::is_omitted")]
+    os: PlatformField,
+    #[serde(default, skip_serializing_if = "PlatformField::is_omitted")]
+    arch: PlatformField,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +148,7 @@ fn result(db: &Connection, id: &str) -> Result<Value> {
     }
     r["files"] = rows(
         db,
-        "SELECT id,path,bytes,sha256,ready FROM files WHERE release=? ORDER BY path",
+        "SELECT id,path,bytes,sha256,ready,os,arch FROM files WHERE release=? ORDER BY path",
         [id],
     )?
     .into();
@@ -173,6 +178,56 @@ async fn detail(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Repl
         Ok(Json(result(db, &id)?))
     })
 }
+// The API accepts a JSON object only. A positional array must not reset overrides.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformEdit {
+    #[serde(flatten)]
+    input: PlatformInput,
+}
+
+pub async fn set_platform(
+    State(s): State<Site>,
+    actor: Actor,
+    Path((id, file)): Path<(String, String)>,
+    Json(PlatformEdit { input }): Json<PlatformEdit>,
+) -> Reply {
+    let (changed, batch) = s.db(|db| {
+        let grant = actor.grant(db)?;
+        if grant.project.is_some() {
+            return Err(DENIED);
+        }
+        let (path, status, project): (String, String, String) = db.query_row(
+            "SELECT f.path,r.status,r.project FROM files f JOIN releases r ON f.release=r.id
+             WHERE r.id=? AND f.id=?",
+            params![id, file],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if status != "published" {
+            return Err(CONFLICT);
+        }
+        let (os, arch) = input.resolve(&path)?;
+        let changed = db.execute(
+            "UPDATE files SET os=?1,arch=?2 WHERE id=?3 AND (os IS NOT ?1 OR arch IS NOT ?2)",
+            params![os, arch, file],
+        )? != 0;
+        if changed {
+            crate::signing::sign(db, &s.server, &project, Some(&id))?;
+            event(
+                db,
+                &grant.owner,
+                "platform_changed",
+                &format!("{id}/{file}"),
+            )?;
+        }
+        Ok((changed, result(db, &id)?))
+    })?;
+    if changed {
+        s.refresh_catalog()?;
+    }
+    Ok(Json(batch))
+}
+
 async fn begin(
     State(s): State<Site>,
     a: Actor,
@@ -184,6 +239,11 @@ async fn begin(
         .as_deref()
         .unwrap_or_else(|| crate::versions::infer(&b.version));
     crate::versions::valid_channel(channel)?;
+    let platforms: Vec<_> = b
+        .files
+        .iter()
+        .map(|f| PlatformInput::resolve_fields(&f.path, &f.os, &f.arch))
+        .collect::<Result<_>>()?;
     let digest = sha(serde_json::to_vec(&b.files).map_err(|_| INTERNAL)?);
     let (status, batch, pending) = s.db(|db| {
         let g = a.grant(db)?;
@@ -253,14 +313,14 @@ async fn begin(
         )?;
         {
             let mut st =
-                db.prepare("INSERT INTO files(id,release,path,bytes,sha256) VALUES(?,?,?,?,?)")?;
-            for item in &b.files {
+                db.prepare("INSERT INTO files(id,release,path,bytes,sha256,os,arch) VALUES(?,?,?,?,?,?,?)")?;
+            for (item,(os,arch)) in b.files.iter().zip(&platforms) {
                 st.execute(params![
                     token()?,
                     id,
                     item.path,
                     item.bytes as i64,
-                    item.sha256
+                    item.sha256,os,arch
                 ])?;
             }
         }
@@ -568,7 +628,7 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
                 params![now(), id,project],
                 |r| r.get(0),
             )?;
-            crate::versions::refresh_release(db,&s.store.root,&id,true)?;
+            crate::versions::refresh_release(db,&s.server,&id,true)?;
             event(db, &g.owner, "published", &url)
         })?;
         held
@@ -619,7 +679,7 @@ async fn remove(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Repl
             "UPDATE releases SET status='removed',purge=1,updated=? WHERE id=?",
             params![now(), id],
         )?;
-        crate::versions::refresh_release(db, &s.store.root, &id, false)?;
+        crate::versions::refresh_release(db, &s.server, &id, false)?;
         event(db, &g.owner, "removed", &id)?;
         Ok(Json(json!({"ok":true})))
     })
