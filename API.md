@@ -1,6 +1,6 @@
 # 发布 API v1
 
-调用地址为站点 HTTPS 根地址加 `/api/v1`。每次请求携带 `Authorization: Bearer <项目 Key>`，JSON 使用 `Content-Type: application/json`。调用方只能指定逻辑文件路径。服务端根据 Key 选择项目，自动化请求省略 `project`。项目停用、Key 过期、禁用或撤销后，后续请求失效。
+调用地址为站点 HTTPS 根地址加 `/api/v1`。下表中的发布请求携带 `Authorization: Bearer <项目 Key>`，JSON 使用 `Content-Type: application/json`。调用方只能指定逻辑文件路径。服务端根据 Key 选择项目，自动化请求省略 `project`。项目停用、Key 过期、禁用或撤销后，后续请求失效。
 
 | 请求 | 权限 | 成功结果 |
 | --- | --- | --- |
@@ -13,14 +13,19 @@
 | `GET /releases` | read | 项目内版本数组，含状态、文件数、总字节和时间 |
 | `DELETE /releases/{id}` | delete | 仅下架已发布版本，永久保留版本号。待发布返回 409。后台异步回收，残留文件可通过 [cleanup](deploy/README.md) 清理 |
 
+客户端下载更新使用公开的[平台解析接口](#按平台解析版本)，无需项目 Key。文件平台修改使用管理员会话。
+
 ## 创建清单
 
 ```json
 {
   "version": "v1.0.0",
+  "channel": "stable",
   "files": [
     {
       "path": "linux/app",
+      "os": "linux",
+      "arch": "aarch64",
       "bytes": 3,
       "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     }
@@ -30,11 +35,24 @@
 
 上例的内容为三个字节 `abc`，末尾无换行。版本号长度 1–128，限英文字母、数字和 `._+-`，首字符不能为点。每批 1–4096 个文件，单个最多 64 GiB，JSON 请求体上限 2 MiB。摘要使用 64 位小写十六进制。路径使用 UTF-8，以 `/` 分隔，整条不超过 1024 字节，每段最多 255 字节。拒绝空段、`.`、`..`、反斜杠、控制字符、重复路径和文件与目录重名。
 
-响应包含 `id`、`project`、`version`、`status`、`created`、`updated` 和 `files`。时间为 Unix 秒。每个文件增加 `id` 和 `ready` 字段，0 表示待传，1 表示已校验。ID 视作不透明字符串。批次经历 `pending`、`published`、`removed` 三种状态。公开目录仅展示启用项目中已提交的版本。
+响应包含 `id`、`project`、`version`、`channel`、`status`、`created`、`updated` 和 `files`。时间为 Unix 秒。每个文件返回实际的 `os`、`arch`、文件 `id` 和 `ready`。`ready` 为 0 表示待传，1 表示已校验。ID 视作不透明字符串。批次经历 `pending`、`published`、`removed` 三种状态。公开目录仅展示启用项目中已提交的版本。
+
+### 文件平台
+
+自动发布建议显式填写版本的 `channel` 和每个文件的 `os`、`arch`。两个平台字段独立处理。省略时按文件名推断，传 `null` 清空，传规范名称覆盖。显式输入和查询都使用下表中的小写名称。
+
+| 字段 | 规范名称 |
+| --- | --- |
+| `os` | `windows`、`linux`、`macos`、`android`、`ios`、`freebsd`、`openbsd`、`netbsd`、`dragonfly`、`solaris`、`illumos`、`aix`、`haiku` |
+| `arch` | `x86_64`、`aarch64`、`x86`、`arm`、`riscv64`、`riscv32`、`loongarch64`、`powerpc`、`powerpc64`、`s390x`、`mips`、`mips64`、`wasm32`、`wasm64`、`sparc64` |
+
+推断只看最后一段文件名，按完整标记匹配，忽略大小写。文件名可用别名，例如 `app-Win-x64.zip` 识别为 `windows` 和 `x86_64`，`app-darwin-arm64` 识别为 `macos` 和 `aarch64`。未识别或有冲突的字段留空。上例 `linux/app` 的目录名不参与推断。GitHub Action 的 `platforms` 接收以发布相对路径为键的 JSON 对象，例如 `{"linux/app":{"os":"linux","arch":"aarch64"}}`。
+
+管理员可对已发布文件调用 `PUT /admin/api/releases/{id}/files/{file}/platform`。两个路径参数分别为批次 ID 和文件 ID。请求体只接受 `os`、`arch`，规则同创建清单。例如 `{"os":"linux","arch":null}` 指定系统并清空架构，`{}` 重新推断两项。修改后重签相关元数据，保留制品和原发布时间，返回完整批次。
 
 ## 发布和重试
 
-1. 保留清单和发起 Key，创建批次。相同项目、版本、发起者与清单返回原记录，文件顺序可变。版本号已被其他内容或身份占用时返回 409。
+1. 保留清单和发起 Key，创建批次。相同项目、版本、发起者与清单返回原记录，文件顺序可变。重试时保持平台字段原样，省略、`null` 和显式值会生成不同的清单摘要。版本号已被其他内容或身份占用时返回 409。
 2. 遍历未就绪文件。对每个文件发送一次 PUT，正文为文件本身，建议使用 `application/octet-stream`。服务先校验身份和权限，再分配上传名额。全站最多同时上传 16 个文件，每把项目 Key 最多 4 个。名额已满返回 429，分块间隔超过 60 秒会超时。每个文件接收与校验限时 5 分钟加每 512 KiB 1 秒（向上取整），最多 6 小时，超时返回 408。传输中断后查询进度，再重传未完成的整份文件。已完成文件不会被覆盖。
 3. 向发布接口发送 `{}`。仅在所有文件校验并持久化后提交。首次响应丢失时可重试创建、查询或提交，读取已发布结果的 `url`。下载文件响应含 `ETag`、`X-Checksum-SHA256` 和 `Accept-Ranges: bytes`。
 4. 轮换 Key 时先处理未完成的批次。新 Key 无法接管旧批次。管理员可在项目版本记录中丢弃待发布批次。
@@ -50,6 +68,7 @@
 | 408、429、5xx | 检查连接、限额和站点状态，针对暂时故障退避重试。Action 对 429 等待 5、10、20 秒，遇到更长的 `Retry-After` 延长至最多 120 秒 |
 
 自定义业务错误返回 `{"error":"..."}`，框架或代理错误可能返回纯文本。客户端应先检查 HTTP 状态，避免记录 Authorization、Key 或任意服务端正文。可参考[原生 Node 客户端](action/publish.cjs)。
+
 ## 版本分类
 
 创建批次或使用 Action 时可传 `channel`，取值为 `stable`、`preview` 或 `none`。省略时只看版本号，按 `- . _ +` 拆分。任一片段以 alpha、beta、rc、pre、preview、dev、nightly、canary 或 snapshot 开头（忽略大小写）即为 preview，其余为 stable。管理员可修改已发布版本的分类，重试发布不会覆盖后台修改。
@@ -83,6 +102,42 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 
 后台可手动锁定。preview 锁低于 latest 时临时使用 latest，锁本身保留。锁定目标下架或分类变得不适用后恢复自动选择。下架时若签名失败，目标发生变化的指针跳转、记录及签名暂时返回 404。后台续签成功后恢复提供。发布和修改分类仍要求签名成功。
 
+## 按平台解析版本
+
+客户端通过以下两个公开请求分别取得解析正文和分离签名。两次请求的查询参数须相同。`os` 和 `arch` 必填，使用[规范名称](#文件平台)。`track` 默认为 `latest`，也可选 `preview`。
+
+```http
+GET /api/v1/projects/xxx/resolve?os=linux&arch=aarch64&track=latest
+GET /api/v1/projects/xxx/resolve.sig?os=linux&arch=aarch64&track=latest
+```
+
+自动选择按[固定地址](#固定地址)的分类和 SemVer 规则，从高到低查找第一个有匹配文件的版本。例如最高正式版只有 Windows 文件，Linux 客户端会取得支持该平台的较早正式版。手动锁定时只检查该通道实际生效的指针目标。没有匹配版本或解析记录已过期时返回 404。缺少、重复或多余的参数返回 400，名称或通道不合法返回 422。只有 `os` 和 `arch` 均相同的文件才会返回，空值不作通配符。
+
+| 解析正文字段 | 含义 |
+| --- | --- |
+| `type`、`format`、`algorithm`、`key_id` | 依次为 `resolution`、`1`、`Ed25519` 和签名公钥标识 |
+| `project`、`track`、`os`、`arch` | 所请求的项目、更新通道和目标平台 |
+| `version`、`channel` | 选中版本及其实际分类 |
+| `manifest_url`、`manifest_sha256` | 完整签名清单的下载地址和原始正文摘要 |
+| `sequence`、`expires` | 序号和到期时间（Unix 秒） |
+| `files` | 该版本中匹配平台的所有文件，每项含 `path`、`bytes`、`sha256`、`url` |
+
+配置 `server.public_origin` 时，`manifest_url` 和文件 `url` 为 HTTPS 绝对地址，否则为以 `/` 开头的站内路径。
+
+### 校验平台更新
+
+1. 用可信[公钥集](#签名元数据)和分离签名验证解析正文的原始字节。核对格式、算法、密钥标识、类型、项目、通道和平台。确认版本分类符合通道，且 `expires` 晚于可信时钟的当前时间。按 `(project, track, os, arch)` 分别保存已验证的最高序号，拒绝更小的序号。
+2. 从 `manifest_url` 和该地址加 `.sig` 取得清单及分离签名。核对清单原始字节的 SHA-256 和签名，确认项目、版本、分类一致。按平台筛选清单，逐项核对解析结果中的路径、下载地址、长度和摘要，再校验下载的文件。全部通过后才更新已保存的序号。
+3. 若读取期间恰逢签名切换，可重新获取整组元数据并重新校验。校验失败时停止更新。
+
+离线校验示例使用可信公钥集 `keys.json`。把正文和签名分别保存为 `mirror/xxx/resolve.latest.linux.aarch64.json` 和 `mirror/xxx/resolve.latest.linux.aarch64.json.sig`。在 `mirror/xxx/<版本>/` 放入 `manifest.json`、`manifest.json.sig` 和按相对路径保存的全部匹配文件。
+
+```sh
+dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
+```
+
+后续校验追加 `--min-sequence N`，将 `N` 替换为该项目、通道和平台已验证的最高序号。
+
 ## 下载与限额
 
 - 单段有效字节范围返回 206。多段范围、未知单位、格式错误以及空文件的 `bytes=0-` 均按完整文件返回 200。有效单段请求的起点达到或超过文件长度时返回 416，响应带 `Content-Range: bytes */<长度>`。
@@ -96,6 +151,7 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 已发布文件和待发布批次的声明大小均计入配额。默认无限制，超限策略默认为拒绝。拒绝模式可以将上限调到当前用量以下。后台显示「已超限」，已发布文件仍可下载，超限期间创建新批次和提交未完成批次均返回 413。创建与提交时分别检查，无法腾出空间返回 413。自动回收在提交事务内整版下架，按旧预览版、未分类、正式版排序。三组内均按 `published_order` 从旧到新删除。SemVer 只用于判断预览版是否早于当前 preview 指针。发布时，最近一个已发布版本受保护，即新版本提交前最后一次成功发布的版本。指针生效目标、手动锁定和管理员保留的版本也受保护。已下架版本号不复用，公开地址返回 410。
 
 自动回收模式下，管理后台调低上限时先预览删除清单，再提交确认。清单变动后旧确认失效。文件在公开快照更新后异步回收。
+
 ## 签名元数据
 
 所有地址仅接受 GET 和 HEAD。返回 UTF-8 JSON，响应头带 `Cache-Control: no-store`。
@@ -103,12 +159,12 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 | 地址 | 内容 |
 | --- | --- |
 | `/.well-known/dn7-distribution.json` | Ed25519 公钥集 `{"format":1,"keys":[...]}`，当前仅一把，按签名的 `key_id` 选择唯一匹配项。`keys[0].public_key` 为 32 字节小写十六进制，`key_id` 为公钥原始字节的 SHA-256 |
-| `/<项目>/<版本>/manifest.json` | `type=manifest`，含项目、版本、channel、published_at（Unix 秒）及按路径排序的 files，每项含 path、bytes、sha256 |
+| `/<项目>/<版本>/manifest.json` | `type=manifest`，含项目、版本、channel、published_at（Unix 秒）及按路径排序的 files，每项含 path、bytes、sha256、os、arch |
 | `/<项目>/latest.json`、`/<项目>/preview.json` | `type=pointer`，含 project、name、version、manifest_sha256、sequence 和 expires（Unix 秒）。无目标时返回 404 |
 | `上述清单或指针地址 + .sig` | 分离签名，`signature` 为 64 字节小写十六进制。另支持把 `.json` 替换为 `.sig` |
 
-公钥、签名和被签名对象都带 `format=1`、`algorithm=Ed25519`、`key_id`。签名覆盖原始 JSON 字节。验证时不得解析再序列化。发行包根目录保留 `manifest.json`、`manifest.json.sig` 和 `manifest.sig`。更改分类会重签清单，保留最初发布时间和制品内容。
+公钥、签名和被签名对象都带 `format=1`、`algorithm=Ed25519`、`key_id`。签名覆盖原始 JSON 字节。验证时不得解析再序列化。发行包根目录保留 `manifest.json`、`manifest.json.sig` 和 `manifest.sig`。更改分类或文件平台会重签清单，保留最初发布时间和制品内容。
 
 指针有效期 24 小时，剩余 12 小时以内自动续签。序号按项目和指针独立记录，取上次值加一与当前 Unix 毫秒数中的较大值。时钟落后于已记录序号超过 1 秒时暂停签名并报警，容差内序号仍严格递增。使用可信的本地时间校验有效期，保存已验证的最高序号，拒绝更小的序号。有效期内尚未见过更新序号的客户端仍可能收到旧的有效记录。
 
-Action 发布后核对服务端签名、分类、项目、版本、发布时间与本地制品清单。默认从发布 API 响应取得公钥。使用独立可信来源固定 `public-key` 可避免仅依赖该响应建立信任。
+Action 发布后核对服务端签名、分类、项目、版本、发布时间、文件平台与本地制品清单。默认从发布 API 响应取得公钥。使用独立可信来源固定 `public-key` 可避免仅依赖该响应建立信任。

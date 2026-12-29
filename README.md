@@ -9,17 +9,17 @@ A self-contained software download site with an embedded admin console, project-
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. For example, on x86_64 run
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.2-linux-x86_64
-./dn7-distribution-v0.1.2-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.3-linux-x86_64
+./dn7-distribution-v0.1.3-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.
 
 ## Build from source or use an explicit configuration
 
-Skip `init` for an existing site. When upgrading from v0.1.1 or earlier, read the [project schema change](deploy/README.md#项目字段变更) before starting the new binary.
+**Before upgrading an existing site**, stop the service and [back up the entire data directory](deploy/README.md#磁盘快照和在线清理). For v0.1.1 and earlier, first follow the [project schema instructions](deploy/README.md#项目字段变更). To upgrade schema v1 to v2, run the new binary with `migrate --config /path/to/config.toml` before restarting. Skip `init` on existing sites.
 
-Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database with schema v1 and generates a site signing key. The default data directory is `data/` beside the configuration file.
+Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database with schema v2 and generates a site signing key. The default data directory is `data/` beside the configuration file.
 
 ```sh
 cargo build --release --locked
@@ -38,7 +38,7 @@ The console is in Chinese. Use 项目 for projects, 手动发布 to publish manu
 
 ## Automate publication
 
-Create a project key with upload and publish permissions. Save the one-time value in the build repository as an Actions secret named `DN7_DISTRIBUTION_KEY`. Aggregate artifacts under `dist/` and add a single publish step after building a tag. Replace the example origin. The `@main` example requires the Action to be present on that branch. Pin a reviewed commit SHA for production.
+Create a project key with upload and publish permissions. Save the one-time value in the build repository as an Actions secret named `DN7_DISTRIBUTION_KEY`. Aggregate artifacts under `dist/` and add a single publish step after building a tag. This example publishes a stable build containing `dist/linux/app` for Linux ARM64. Replace the example origin, channel and file mapping to match your build. The `@main` example requires the Action to be present on that branch. Pin a reviewed commit SHA for production.
 
 ```yaml
 - uses: Digital-Network-7/DN7-Distribution@main
@@ -48,13 +48,29 @@ Create a project key with upload and publish permissions. Save the one-time valu
     api-key: ${{ secrets.DN7_DISTRIBUTION_KEY }}
     version: ${{ github.ref_name }}
     files: dist/**
+    channel: stable
+    platforms: '{"linux/app":{"os":"linux","arch":"aarch64"}}'
 ```
 
-Projects have stable, preview and unclassified releases. The optional Action input `channel` overrides automatic classification. The Action verifies the signed manifest against local build hashes and accepts a pinned Ed25519 `public-key`. For mirror verification, pass the entire trusted key set from `/.well-known/dn7-distribution.json` to `verify --public-key`. Obtain the key set through a trusted channel. See [signed metadata](API.md) and [operations](deploy/README.md).
+Set `channel` (`stable`, `preview` or `none`) and both [platform fields](API.md#文件平台) explicitly for predictable updates. `platforms` maps release-relative paths to JSON objects. The server infers a missing channel from the version and a missing `os` or `arch` from the filename alone. Use `null` to clear either field. Administrators can edit the platform after publication under 项目 → 版本记录.
+
+The Action verifies the signed manifest against the file hashes and platform metadata. It accepts a pinned Ed25519 `public-key`.
 
 To promote an existing preview without rebuilding, issue a project key with 修改版本分类 (`classify`) and send `{"channel":"stable"}` to `PUT /api/v1/versions/{version}/channel`. The permission is off by default. See the [API example](API.md#修改已发布版本的分类).
 
-See the [sample tag workflow](deploy/example-workflow.yml). The Node 24 Action streams files to HTTPS, strips the common fixed directory prefix, and outputs `steps.release.outputs.url` only after publication. Retry with the same key, version and content. For non-reproducible builds, set `replace-pending: true` under `with` to discard a changed, unpublished batch owned by this key and retry once. Serialize jobs for each version. After key rotation, an administrator can use 项目 → 版本记录 → 丢弃批次 to free an unpublished version. Rotate by issuing a second key, replacing the repository secret and revoking the first key.
+See the [sample tag workflow](deploy/example-workflow.yml). The Node 24 Action streams files to HTTPS, strips the common fixed directory prefix, and outputs `steps.release.outputs.url` only after publication. Retry with the same key, version, content and platform settings. For non-reproducible builds, set `replace-pending: true` under `with` to discard a changed, unpublished batch owned by this key and retry once. Serialize jobs for each version. After key rotation, an administrator can use 项目 → 版本记录 → 丢弃批次 to free an unpublished version. Rotate by issuing a second key, replacing the repository secret and revoking the first key.
+
+## Find and verify a platform update
+
+Request `GET /api/v1/projects/xxx/resolve?os=linux&arch=aarch64&track=latest` without a project key. Fetch `resolve.sig` with the same query. The default `latest` track selects the highest compatible stable version by SemVer. `preview` also considers preview releases. A manual lock limits selection to the effective pointer target. No match returns 404.
+
+Obtain the complete key set from `/.well-known/dn7-distribution.json` through a trusted channel and save it as `keys.json`. Follow the [mirror layout](API.md#校验平台更新) to save the original response, detached signature, signed manifest and matching files. Verify with
+
+```sh
+dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
+```
+
+On later checks, append `--min-sequence N` using the highest verified sequence for that project, track, OS and architecture.
 
 ## Operations
 

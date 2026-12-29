@@ -4,9 +4,11 @@
 | --- | --- |
 | `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`deny.toml` | 独立构建、依赖和审查规则 |
 | `src/main.rs`、`config.rs`、`app.rs` | 命令行、配置、路由、HTTP 与 TLS、代理信任和停机 |
-| `src/schema.sql`、`store.rs` | SQLite 初始化、事务、数据目录、站点设置和独占锁 |
+| `src/schema.sql`、`v2.sql`、`store.rs` | SQLite 初始化、v2 表结构与迁移、事务、数据目录、站点设置和独占锁 |
 | `src/auth.rs`、`admin.rs` | 管理员、项目、会话、项目 Key、概览与设置 |
 | `src/releases.rs` | 管理后台与发布 API 共享的清单、暂存、校验、提交和下架 |
+| `src/platform.rs` | 文件名平台推断、规范名称校验与发布字段解析 |
+| `src/resolve.rs`、`verify_platform.rs` | 按平台选择版本、签名、公开查询与离线校验 |
 | `src/public.rs`、`download.rs` | 公开目录、直链、Range、限流和统计 |
 | `src/versions.rs`、`quota.rs`、`signing.rs` | 版本分类、指针、配额、签名和镜像校验 |
 | `src/ops.rs` | 在线清理过期批次和残留文件 |
