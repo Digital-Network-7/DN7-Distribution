@@ -9,13 +9,15 @@
 从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。文件签名需要 v0.1.5 或更新版本，数据库需升级到 v4。ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.7-linux-x86_64
-./dn7-distribution-v0.1.7-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.8-linux-x86_64
+./dn7-distribution-v0.1.8-linux-x86_64
 ```
 
 首次运行自动在程序旁创建 `config.toml` 和 `data/`。按提示为 `admin` 设置密码，服务随即启动。再次运行直接使用原有配置和账号。默认仅监听 `127.0.0.1:8080`，端口占用时可修改配置中的 `server.listen`。
 
 **升级已有站点前**，请先停服并[备份整个数据目录](deploy/README.md#磁盘快照和在线清理)。v0.1.1 或更早版本需先处理[项目字段变更](deploy/README.md#项目字段变更)。使用 v1、v2 或 v3 数据库的站点须先[恢复并验证备份](deploy/README.md#平台元数据升级)，用新程序对停服副本执行 `migrate --config <配置文件路径>`，验证文件和签名后再切换到升级后的 v4 数据目录。
+
+发生 Rust panic 时，可在标准错误或容器日志中查找 `dn7-panic` 记录，按[故障回溯与调试符号](deploy/README.md#故障回溯与调试符号)离线定位。
 
 ### 从源码构建或指定配置
 

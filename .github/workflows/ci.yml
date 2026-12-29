@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  linux-release-check:
+    uses: ./.github/workflows/linux-binaries.yml
+
   build:
     name: ${{ matrix.os }} / ${{ matrix.toolchain }}
     runs-on: ${{ matrix.os }}

@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod auth;
 mod config;
+mod diagnostics;
 mod download;
 mod filters;
 mod ops;
@@ -87,8 +88,13 @@ fn insert_admin(store: &Store, username: &str, hash: String) -> Result<()> {
     Ok(())
 }
 
+fn main() -> ExitCode {
+    diagnostics::install();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     if let [mode, flag, key, mirror, project, version, rest @ ..] = args.as_slice()
         && mode == "verify"

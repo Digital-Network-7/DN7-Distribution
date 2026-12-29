@@ -1,7 +1,7 @@
 [package]
 name = "dn7-distribution"
 description = "Standalone download site and software distribution service"
-version = "0.1.7"
+version = "0.1.8"
 repository = "https://github.com/Digital-Network-7/DN7-Distribution"
 edition = "2024"
 rust-version = "1.96"
@@ -12,6 +12,8 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 
 [dependencies]
+backtrace = "0.3.77"
+findshlibs = "0.10.2"
 arc-swap = "1"
 hashlink = "0.12"
 tower-layer = "0.3"
@@ -46,7 +48,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
-opt-level = 3
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 strip = "symbols"

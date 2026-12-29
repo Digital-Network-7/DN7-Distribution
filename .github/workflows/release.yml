@@ -12,70 +12,9 @@ concurrency:
 
 jobs:
   package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            cpu: x86_64
-          - runner: ubuntu-24.04-arm
-            cpu: aarch64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      CPU: ${{ matrix.cpu }}
-      TARGET: ${{ matrix.cpu }}-unknown-linux-musl
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check version and prepare native musl toolchain
-        run: |
-          test "$(uname -m)" = "$CPU"
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          test "$GITHUB_REF_NAME" = "v$version"
-          sudo apt-get update -qq
-          sudo apt-get install -y musl-tools
-          rustup target add "$TARGET"
-          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
-      - name: Build and test
-        run: |
-          cargo build --release --locked --target "$TARGET"
-          cargo test --locked --target "$TARGET"
-      - name: Run the standalone executable twice
-        run: |
-          set -euo pipefail
-          name="dn7-distribution-$GITHUB_REF_NAME-linux-$CPU"
-          mkdir dist
-          install -m755 "target/$TARGET/release/dn7-distribution" "dist/$name"
-          readelf -l "dist/$name" > headers
-          if grep -q INTERP headers; then exit 1; fi
-          readelf -SW "dist/$name" > sections
-          if grep -Eq '[[:space:]]\.(symtab|debug_info)[[:space:]]' sections; then exit 1; fi
-          wc -c "dist/$name"
-          cd dist
-          test "$("./$name" --version)" = "dn7-distribution ${GITHUB_REF_NAME#v}"
-          for run in first restart; do
-            if [ "$run" = first ]; then
-              openssl rand -hex 24 | "./$name" &
-            else
-              "./$name" </dev/null &
-            fi
-            pid=$!
-            trap 'kill "$pid" || true' EXIT
-            test "$(curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:8080/healthz)" = ok
-            curl -fsS http://127.0.0.1:8080/admin/ -o ../admin.html
-            grep -Eq '/assets/admin\.js\?v=[0-9a-f]{64}"' ../admin.html
-            kill -TERM "$pid"
-            wait "$pid"
-            trap - EXIT
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-${{ matrix.cpu }}
-          path: dist/dn7-distribution-${{ github.ref_name }}-linux-${{ matrix.cpu }}
-          if-no-files-found: error
-          retention-days: 1
+    uses: ./.github/workflows/linux-binaries.yml
+    with:
+      upload: true
 
   publish:
     needs: package
@@ -111,13 +50,13 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
-            echo '本版精简两个 Linux 可执行文件。后台按项目读取版本，修改站点设置时复用文件索引。'
+            echo '本版将发布优化级别设为 2。两个 Linux 可执行文件均可直接运行，调试符号单独加密保管。'
             echo
-            echo '首页和项目目录按需缓存。脚本、样式表和图标使用内容哈希和预生成的 gzip。文件下载、更新查询和签名校验保持原有语义。'
+            echo 'Rust panic 自动在标准错误输出版本、架构、构建 ID 和用于离线定位的指令地址，无需额外设置。'
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前请备份并验证恢复。从 v0.1.5 或 v0.1.6 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
+            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.7 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
             echo
             echo '### SHA-256'
             echo '```text'

@@ -9,11 +9,13 @@ A self-contained software download site with an embedded admin console, project-
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. File signatures require v0.1.5 or later and database schema v4.
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.7-linux-x86_64
-./dn7-distribution-v0.1.7-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.8-linux-x86_64
+./dn7-distribution-v0.1.8-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.
+
+Rust panics produce a `dn7-panic` record on stderr. Maintainers can [decode the trace offline](deploy/README.md#故障回溯与调试符号) with the matching encrypted debug archive.
 
 ## Build from source or use an explicit configuration
 
