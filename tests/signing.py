@@ -79,6 +79,9 @@ def exercise(d):
             assert (p.returncode==0)==ok, p.stderr
         mirror_check()
         mirror_check(False,pointer['sequence']+1)
+        fixed=[BIN,'verify','--public-key',str(mirror/pub),str(mirror),'app','1.0.0']
+        assert subprocess.run(fixed,capture_output=True,timeout=20).returncode==0
+        assert subprocess.run(fixed+['--min-sequence','0'],capture_output=True,timeout=20).returncode!=0
         for bad in [keys['keys'][0],{'format':2,'keys':keys['keys']},{'format':1,'keys':[]},
                     {'format':1,'keys':keys['keys']*2}]:
             (mirror/pub).write_text(json.dumps(bad))

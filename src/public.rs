@@ -51,7 +51,7 @@ struct Release {
     files: BTreeMap<String, FileInfo>,
 }
 pub struct Catalog {
-    pub(crate) resolutions: crate::resolve::Index,
+    filters: crate::filters::Index,
     metadata: BTreeMap<String, axum::body::Bytes>,
     pub purge: Vec<(String, Option<i64>)>,
     config: Settings,
@@ -63,7 +63,7 @@ impl Catalog {
     pub fn load(db: &rusqlite::Connection) -> Result<Self> {
         let mut catalog = Self {
             metadata: BTreeMap::new(),
-            resolutions: crate::resolve::load(db)?,
+            filters: crate::filters::load(db)?,
             config: settings(db)?,
             purge: Vec::new(),
             index: Vec::new(),
@@ -377,10 +377,21 @@ pub async fn browse(
     let (config, page) = {
         let current = s.catalog.load();
         let snapshot = current.as_ref().ok_or(INTERNAL)?;
-        if !is_dir && let Some(doc) = snapshot.metadata.get(&parts.join("/")) {
+        if !is_dir && let Some(original) = snapshot.metadata.get(&parts.join("/")) {
+            let doc = if uri.query().is_some_and(|q| !q.is_empty()) && parts[0] != ".well-known" {
+                let file = parts.last().ok_or(MISSING)?;
+                let target = if parts.len() == 3 {
+                    parts[1].as_str()
+                } else {
+                    file.split('.').next().ok_or(MISSING)?
+                };
+                snapshot.filters.select(&parts[0], target, file, &uri)?
+            } else {
+                original.clone()
+            };
             return Ok((
                 [(axum::http::header::CONTENT_TYPE, "application/json")],
-                doc.clone(),
+                doc,
             )
                 .into_response());
         }

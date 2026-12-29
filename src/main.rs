@@ -4,13 +4,13 @@ mod app;
 mod auth;
 mod config;
 mod download;
+mod filters;
 mod ops;
 mod platform;
 mod proxy;
 mod public;
 mod quota;
 mod releases;
-mod resolve;
 mod signing;
 mod store;
 mod verify_platform;
@@ -25,7 +25,7 @@ use std::{
 use store::{BAD, Result, Store};
 use zeroize::Zeroizing;
 
-const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup|migrate> --config <path>\n       dn7-distribution init --config <path> [--username <name>]\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--platform <os> <arch>] [--min-sequence <n>]";
+const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup|migrate> --config <path>\n       dn7-distribution init --config <path> [--username <name>]\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--platform <os|-> <arch|->] [--min-sequence <n>]\n       Use - for one unspecified platform dimension. --min-sequence requires latest or preview.";
 
 fn read_password_hash() -> Result<String> {
     let interactive = io::stdin().is_terminal();
@@ -98,16 +98,20 @@ async fn main() -> ExitCode {
             let (options, minimum) = match rest {
                 [options @ .., opt, n] if opt == "--min-sequence" => (
                     options,
-                    n.to_str()
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .filter(|n| *n >= 0)
-                        .ok_or(BAD)?,
+                    Some(
+                        n.to_str()
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .filter(|n| *n >= 0)
+                            .ok_or(BAD)?,
+                    ),
                 ),
-                _ => (rest, 0),
+                _ => (rest, None),
             };
             let (dir, keys) = (Path::new(mirror), Path::new(key));
             match options {
-                [] => signing::verify_mirror(dir, keys, p, v, minimum),
+                [] if minimum.is_none() || matches!(v, "latest" | "preview") => {
+                    signing::verify_mirror(dir, keys, p, v, minimum.unwrap_or_default())
+                }
                 [opt, os, arch] if opt == "--platform" => verify_platform::verify_platform(
                     dir,
                     keys,

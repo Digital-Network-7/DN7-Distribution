@@ -259,12 +259,13 @@ impl Store {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute_batch(include_str!("v2.sql"))?;
+            tx.execute_batch(include_str!("v3.sql"))?;
             crate::signing::initialize(&tx, root)?;
             tx.commit()?;
         }
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if app != 0x444E3744 || !matches!(version, 1 | 2) {
+        if app != 0x444E3744 || !matches!(version, 1..=3) {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "incompatible database, use a fresh DN7 Distribution data directory",
@@ -282,10 +283,10 @@ impl Store {
                 "obsolete projects.description column, see the deployment guide before upgrading",
             ));
         }
-        if version == 1 && migrate.is_none() {
+        if version < 3 && migrate.is_none() {
             return Err(Error(
                 StatusCode::CONFLICT,
-                "database v1 requires a backup and explicit migrate --config before startup",
+                "database v1 or v2 requires a backup and explicit migrate --config before startup",
             ));
         }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
@@ -297,11 +298,14 @@ impl Store {
             directory(&root.join(n))?;
         }
         if let Some(server) = migrate
-            && version == 1
+            && version < 3
         {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("v2.sql"))?;
-            crate::signing::upgrade(&tx, server)?;
+            if version == 1 {
+                tx.execute_batch(include_str!("v2.sql"))?;
+            }
+            tx.execute_batch(include_str!("v3.sql"))?;
+            crate::signing::upgrade(&tx, server, version)?;
             let valid: bool = tx.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
                 [],

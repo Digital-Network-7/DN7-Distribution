@@ -219,6 +219,7 @@ fn manifest(db: &Connection, id: &str) -> Result<Value> {
 }
 fn sign_manifest(db: &Connection, key: &Signer, id: &str) -> Result<()> {
     let (doc, sig) = key.sign(manifest(db, id)?);
+    db.execute("DELETE FROM manifest_filters WHERE release=?", [id])?;
     db.execute(
         "INSERT INTO manifests VALUES(?,?,?,?) ON CONFLICT(release) DO UPDATE SET
        document=excluded.document,signature=excluded.signature,digest=excluded.digest",
@@ -227,10 +228,11 @@ fn sign_manifest(db: &Connection, key: &Signer, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn upgrade(db: &Connection, server: &crate::config::Server) -> Result<()> {
+pub fn upgrade(db: &Connection, server: &crate::config::Server, version: i64) -> Result<()> {
     checked_time(db)?;
     let key = Signer::open(&server.data_dir, db)?;
-    {
+    // v2 already contains signed manifests and can have explicit overrides, including nulls.
+    if version == 1 {
         let mut update = db.prepare("UPDATE files SET os=?,arch=? WHERE id=?")?;
         // Iterate immutable primary keys, including incomplete batches. The old
         // request digest remains valid because omitted fields are not serialized.
@@ -241,9 +243,9 @@ pub fn upgrade(db: &Connection, server: &crate::config::Server) -> Result<()> {
             let (os, arch) = crate::platform::infer(&path);
             update.execute(params![os, arch, f.get::<_, String>(0)?])?;
         }
-    }
-    for r in rows(db, "SELECT id FROM releases WHERE status='published'", [])? {
-        sign_manifest(db, &key, text(&r["id"])?)?;
+        for r in rows(db, "SELECT id FROM releases WHERE status='published'", [])? {
+            sign_manifest(db, &key, text(&r["id"])?)?;
+        }
     }
     sign_pointers(
         db,
@@ -277,7 +279,7 @@ fn sign_pointers(db: &Connection, key: &Signer, project: Option<&str>, origin: &
             params![sequence,expires,doc,sig,project,name])?;
     }
     for project in projects {
-        crate::resolve::rebuild(db, key, &project, origin)?;
+        crate::filters::rebuild(db, key, &project, origin)?;
     }
     Ok(())
 }
