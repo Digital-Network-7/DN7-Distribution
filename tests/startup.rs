@@ -47,12 +47,22 @@ impl Drop for Site {
 struct Process(Child);
 impl Process {
     fn start(mut cmd: Command) -> Self {
-        Self(
-            cmd.stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        )
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // On Linux a parallel fork can briefly retain a writable descriptor
+        // for the just-copied executable. Retry only the pre-exec ETXTBSY.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match cmd.spawn() {
+                Ok(child) => return Self(child),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("cannot start test binary: {error}"),
+            }
+        }
     }
     fn finish(mut self) -> Output {
         let deadline = Instant::now() + TIMEOUT;
