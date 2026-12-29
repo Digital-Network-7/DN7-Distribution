@@ -3,6 +3,21 @@ use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use std::{env, fmt::Write as _, fs, io::Write as _, path::PathBuf};
 
+// Generate local references for long listings from the same trusted SVG as short listings.
+fn row_symbols(sprite: &str, names: &[&str]) -> String {
+    let mut defs = String::from("<div hidden><svg>");
+    for name in names {
+        let tag = format!(r#"<symbol id="{name}""#);
+        let (_, tail) = sprite.split_once(&tag).expect("missing row icon");
+        let (body, _) = tail.split_once("</symbol>").expect("unclosed row icon");
+        defs.push_str(&tag);
+        defs.push_str(body);
+        defs.push_str("</symbol>");
+    }
+    defs.push_str("</svg></div>");
+    defs
+}
+
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=web");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -23,6 +38,19 @@ fn main() -> std::io::Result<()> {
         let mut body = fs::read_to_string(format!("web/{src}"))?;
         for (path, url) in &urls {
             body = body.replace(path, url);
+        }
+        if name == "directory.svg" {
+            fs::write(
+                out.join("folders.html"),
+                row_symbols(&body, &["folder", "next"]),
+            )?;
+            fs::write(
+                out.join("files.html"),
+                row_symbols(
+                    &body,
+                    &["folder", "next", "file", "binary", "package", "download"],
+                ),
+            )?;
         }
         if name == "index.html" {
             fs::write(out.join(format!("{group}.html")), body)?;

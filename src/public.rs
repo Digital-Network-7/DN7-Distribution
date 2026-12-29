@@ -332,6 +332,18 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
             r#"<div class="empty"><svg aria-hidden="true"><use href="{icons}#folder"/></svg><p data-i18n="{key}">{label}</p></div>"#
         );
     } else {
+        // Each row has two icons. Inline their definitions only when this saves bytes.
+        let symbols = if segments.len() <= 1 {
+            include_str!(concat!(env!("OUT_DIR"), "/folders.html"))
+        } else {
+            include_str!(concat!(env!("OUT_DIR"), "/files.html"))
+        };
+        let icons = if rows.len().saturating_mul(2 * icons.len()) > symbols.len() {
+            body.push_str(symbols);
+            ""
+        } else {
+            icons
+        };
         body.push_str("<ul id=\"items\">");
         for r in rows {
             let (icon, end, attr, meta) = match r.bytes {
@@ -537,6 +549,41 @@ pub async fn browse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_listings_share_row_icons_without_repeating_the_hash() {
+        let settings = Settings::default();
+        let rows = (0..100)
+            .map(|i| Row {
+                name: format!("v1.0.{i}"),
+                title: "stable".into(),
+                ..Row::default()
+            })
+            .collect::<Vec<_>>();
+        let project = ["demo".to_owned()];
+        let html = render(&settings, &project, &rows);
+        assert!(html.matches(crate::assets::ICONS).count() < 12);
+        for id in ["folder", "next"] {
+            assert_eq!(html.matches(&format!("<symbol id=\"{id}\"")).count(), 1);
+            assert_eq!(html.matches(&format!("href=\"#{id}\"")).count(), 100);
+        }
+        let short = render(&settings, &project, &rows[..1]);
+        assert!(!short.contains("<symbol"));
+        assert!(short.contains(&format!("{}#folder", crate::assets::ICONS)));
+
+        let files = (0..60)
+            .map(|i| Row {
+                name: format!("asset{i}.{}", ["zip", "bin", "txt"][i % 3]),
+                bytes: Some(15),
+                ..Row::default()
+            })
+            .collect::<Vec<_>>();
+        let html = render(&settings, &["demo".into(), "v1.0.0".into()], &files);
+        for id in ["package", "binary", "file", "download"] {
+            assert_eq!(html.matches(&format!("<symbol id=\"{id}\"")).count(), 1);
+            assert!(html.contains(&format!("href=\"#{id}\"")));
+        }
+    }
 
     #[test]
     fn settings_reuse_the_index_but_not_stale_pages() {

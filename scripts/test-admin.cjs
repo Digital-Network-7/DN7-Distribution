@@ -535,6 +535,12 @@ module.exports = async (browser, origin, password) => {
   await p.locator('input[name=password]').waitFor()
   await p.goto(origin)
   await p.getByText('New Brand', { exact: true }).first().waitFor()
+  // A long listing shares inline icons. Confirm they actually render.
+  const icons = p.locator('#items li svg use')
+  assert.ok(await icons.count() > 30)
+  assert.ok(await icons.evaluateAll(nodes => nodes.every(node =>
+    node.getAttribute('href').startsWith('#') &&
+    node.getBBox().width > 0 && node.getBBox().height > 0)))
   await p.locator('a[href="/demo/"]').click()
   assert.equal(await p.locator('.labels span').nth(1).textContent(),'类型')
   assert.equal(await p.locator('.channel.preview').textContent(),'preview')
