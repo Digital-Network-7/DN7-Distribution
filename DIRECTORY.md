@@ -4,6 +4,7 @@
 | --- | --- |
 | `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`deny.toml` | 独立构建、依赖和审查规则 |
 | `src/main.rs`、`config.rs`、`app.rs` | 命令行、配置、路由、HTTP 与 TLS、代理信任和停机 |
+| `src/diagnostics.rs`、`.github/ISSUE_TEMPLATE/bug_report.yml` | Rust panic 位置记录与错误反馈表单 |
 | `src/schema.sql`、`v2.sql`、`v3.sql`、`v4.sql`、`store.rs` | SQLite 初始化、从 v1、v2 或 v3 显式迁移至 v4、事务、数据目录、站点设置和独占锁 |
 | `src/auth.rs`、`admin.rs` | 管理员、项目、会话、项目 Key、概览与设置 |
 | `src/releases.rs` | 管理后台与发布 API 共享的清单、暂存、校验、提交和下架 |

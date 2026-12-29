@@ -36,26 +36,20 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
           sudo apt-get update -qq
-          sudo apt-get install -y musl-tools binutils age
+          sudo apt-get install -y musl-tools binutils
           rustup target add "$TARGET"
           target_key=${TARGET//-/_}
           echo "CC_$target_key=musl-gcc" >> "$GITHUB_ENV"
-          echo "CFLAGS_$target_key=-g -gdwarf-4" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_${target_key^^}_RUSTFLAGS=-Cdebuginfo=2 -C link-arg=-Wl,--build-id=sha1" >> "$GITHUB_ENV"
       - name: Build and test
         run: |
-          CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --locked --target "$TARGET"
           cargo test --locked --target "$TARGET"
-      - name: Test symbol pairing, encrypt debug files and strip executables
-        run: |
-          set -euo pipefail
-          full="target/$TARGET/release/dn7-distribution"
-          SYMBOL_BINARY="$full" python3 -B tests/test_symbols.py
-          python3 -B scripts/symbols.py pack "$full" "$RELEASE_TAG" "$CPU" --commit "$GITHUB_SHA"
+          cargo test --release --locked --target "$TARGET" --test panic_report
+          cargo build --release --locked --target "$TARGET"
       - name: Run the standalone executable twice
         run: |
           set -euo pipefail
           name="dn7-distribution-$RELEASE_TAG-linux-$CPU"
+          install -Dm755 "target/$TARGET/release/dn7-distribution" "dist/$name"
           readelf -l "dist/$name" > headers
           if grep -q INTERP headers; then exit 1; fi
           readelf -SW "dist/$name" > sections
@@ -78,15 +72,6 @@ jobs:
             wait "$pid"
             trap - EXIT
           done
-      - name: Save the encrypted symbol archive separately
-        if: inputs.upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: symbols-${{ env.RELEASE_TAG }}-${{ matrix.cpu }}
-          path: sealed/dn7-distribution-${{ env.RELEASE_TAG }}-linux-${{ matrix.cpu }}.debug.zip.age
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 90
       - name: Stage the tested public executable
         if: inputs.upload
         uses: actions/upload-artifact@v4

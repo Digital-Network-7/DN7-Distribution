@@ -50,13 +50,13 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
-            echo '本版将发布优化级别设为 2。两个 Linux 可执行文件均可直接运行，调试符号单独加密保管。'
+            echo 'Rust panic 只记录版本、系统、架构和源码位置。发布流程已移除调试符号归档。'
             echo
-            echo 'Rust panic 自动在标准错误输出版本、架构、构建 ID 和用于离线定位的指令地址，无需额外设置。'
+            echo "[反馈问题](https://github.com/$GITHUB_REPOSITORY/issues/new?template=bug_report.yml) 时请附上复现步骤。分享日志前请移除敏感信息。"
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.7 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
+            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.8 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
             echo
             echo '### SHA-256'
             echo '```text'

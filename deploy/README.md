@@ -26,46 +26,19 @@
 
 容器部署时将校验通过的原文件复制进镜像，切换前确认镜像内程序的 SHA-256 与发布说明一致。记录版本标签、架构和摘要。分支构建和临时 CI 产物仅用于测试。
 
-## 故障回溯与调试符号
+## 错误反馈
 
-v0.1.8 起，Rust 发生 panic 时自动向标准错误写出一条以 `dn7-panic` 开头的记录。可在 `docker logs dn7-dist` 或进程管理器日志中查找。记录包含程序版本、架构、Build ID、源码文件名与行列号，以及主程序最多 192 个调用地址。日志不会输出 panic 消息、参数或请求内容。请将这类日志仅提供给维护者。
+从 v0.1.9 起，Rust 发生 panic 时向标准错误写一行 `dn7-panic`。容器部署可用 `docker logs dn7-dist 2>&1 | grep '^dn7-panic '` 查找记录。下面是一条格式示例。
 
-`mode=link` 表示已把返回地址移回调用指令范围并扣除加载偏移，直接用匹配的调试文件查行即可。`truncated=true` 表示还有更深的帧。`mode=runtime` 或缺少 Build ID 时无法自动配对。此功能覆盖 Rust panic，无法捕获进程被强制终止、内存耗尽或所有原生崩溃。编译优化也可能合并调用帧。
-
-### 发布与保管
-
-[Linux 构建流程](../.github/workflows/linux-binaries.yml) 使用优化级别 2、完整 LTO 和单代码生成单元。每个架构从同一次编译中分出调试文件，在精简后核对 Build ID、解析源码行、验证首次启动与重启。普通 `cargo build --release` 仅生成精简程序。
-
-发布流程使用 [age](https://age-encryption.org/) 和 [维护者公钥](symbols.agepub) 加密调试文件及包含提交号、版本、架构、Build ID 和两个文件 SHA-256 的清单。只有两个可直接运行的程序进入 Release 和下载站。不要上传解密私钥或明文调试文件。符号解密密钥与站点的 `signing.key` 独立，不能相互替代。
-
-GitHub Actions 对加密归档设置 90 天保留期，实际期限受仓库配置约束。**每次部署前**从对应 Linux release 运行记录下载两个 `symbols-<版本>-<架构>` 产物，取出其中的 `.debug.zip.age` 文件，使用正式 Release 原件执行以下验证并长期归档。校验失败时保留现有服务。不要把长期符号档案或专用私钥放进生产数据目录、部署备份或临时构建目录。
-
-在维护机安装 Python 3、age 和 GNU binutils，指定已核对的发布标签和提交号。`RELEASE_DIR` 中放入两个正式程序，`SEALED_DIR` 中放入两个加密文件。将 `SYMBOL_STORE` 和 `AGE_IDENTITY` 分别设为长期保存目录和私钥路径。
-
-```sh
-set -eu
-tag=v0.1.8
-revision=$(git rev-parse "$tag^{commit}")
-for arch in x86_64 aarch64; do
-  name="dn7-distribution-$tag-linux-$arch"
-  python3 scripts/symbols.py verify "$RELEASE_DIR/$name" \
-    "$SEALED_DIR/$name.debug.zip.age" --commit "$revision" \
-    --identity "$AGE_IDENTITY" --store "$SYMBOL_STORE"
-done
+```text
+dn7-panic version=0.1.9 os=linux arch=x86_64 at=download.rs:458:17
 ```
 
-验证时只在私有临时目录解密。归档路径为 `<保存目录>/<版本>/<文件名>.<Build ID>.debug.zip.age`，重复执行不会覆盖不同内容。独立备份私钥并限制为维护者可读。轮换时先更新公钥，并保留旧私钥用于已有档案。若遗失私钥，重新编译相同提交也无法保证得到匹配的调试文件。
+`at` 给出源码文件名、行号和列号。维护者可在相同版本的源码中查找该位置。若运行时未提供位置，会记录 `unknown:0:0`。这条记录不含 panic 消息、完整路径或调用地址。程序被强制终止时可能没有记录。发布流程不再生成或归档独立调试符号，无法仅凭该记录还原完整调用栈。
 
-### 离线定位
+遇到问题请填写[错误反馈表单](https://github.com/Digital-Network-7/DN7-Distribution/issues/new?template=bug_report.yml)，附上复现步骤、预期和实际结果。有 `dn7-panic` 时可粘贴这一行。请先移除敏感信息，切勿公开密码、API Key、Cookie、私钥或完整配置。
 
-将原始日志中从 `dn7-panic` 起的整行赋给 `PANIC_LINE`。准备匹配的程序原件和加密档案后执行以下命令。工具会拒绝架构、提交、Build ID、文件摘要或地址模式不匹配的输入。
-
-```sh
-python3 scripts/symbols.py verify "$BINARY" "$ARCHIVE" \
-  --commit "$revision" --identity "$AGE_IDENTITY" --trace "$PANIC_LINE"
-```
-
-从 v0.1.7 升级到 v0.1.8 继续使用数据库 v4。按下述步骤完成冷备、恢复验证、切换与清理。
+从 v0.1.8 升级到 v0.1.9 继续使用数据库 v4。请按下述流程完成冷备、恢复验证、切换与清理。
 
 ## 同步到下载站
 

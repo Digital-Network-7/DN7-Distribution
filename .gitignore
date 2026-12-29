@@ -5,6 +5,7 @@ Thumbs.db
 *.swp
 *.log
 /target/
+/dist/
 node_modules/
 
 # Runtime data and local configuration
@@ -28,10 +29,3 @@ node_modules/
 *.bin
 __pycache__/
 *.pyc
-
-# Release diagnostics and local decryption material
-*.agekey
-*.debug
-*.zip.age
-/sealed/
-/dist/
