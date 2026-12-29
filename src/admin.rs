@@ -292,6 +292,11 @@ enum Card {
         github: String,
         logo: String,
     },
+    ApiLimits {
+        api_rps: u32,
+        api_ip_rps: u32,
+        api_ip_burst: u32,
+    },
     Limits {
         max_connections: u32,
         per_ip: u32,
@@ -315,6 +320,16 @@ async fn patch_settings(State(s): State<Site>, Json(card): Json<Card>) -> Reply 
                 footer,
                 github,
                 logo,
+                ..current
+            },
+            Card::ApiLimits {
+                api_rps,
+                api_ip_rps,
+                api_ip_burst,
+            } => Settings {
+                api_rps,
+                api_ip_rps,
+                api_ip_burst,
                 ..current
             },
             Card::Limits {
@@ -348,9 +363,16 @@ fn save_settings(db: &rusqlite::Connection, v: Settings) -> Reply {
         || (!v.logo.is_empty() && !link(&v.logo))
         || !(1..=10000).contains(&v.max_connections)
         || !(1..=10000).contains(&v.per_ip)
-        || [v.mbps, v.ip_mbps, v.connection_mbps]
-            .iter()
-            .any(|&n| n > 1000000)
+        || !(1..=1_000_000).contains(&v.api_ip_burst)
+        || [
+            v.mbps,
+            v.ip_mbps,
+            v.connection_mbps,
+            v.api_rps,
+            v.api_ip_rps,
+        ]
+        .iter()
+        .any(|&n| n > 1000000)
     {
         return Err(BAD);
     }

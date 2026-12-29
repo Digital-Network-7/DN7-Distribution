@@ -227,6 +227,8 @@ Rust 可读 `std::env::consts::{OS, ARCH}`，Go 可读 `runtime.GOOS/GOARCH`，N
 - 三个入口都可以省略平台条件，返回所选版本的全部文件。指定两项时，**同一文件**必须满足两项。某字段为 `null` 的文件只能匹配未指定该字段的查询。
 - 版本号和路径中的每个片段按 UTF-8 做 URL 编码。构建元数据中的 `+` 编码为 `%2B`。例如 `v1.2.3+7` 的清单路径为 `/my-app/v1.2.3%2B7/manifest.json`。
 
+**合并重复检查。** 启用公开 API 限流的站点默认按单个 IPv4 地址或 IPv6 `/64` 网段每秒补充 20 次请求额度，最多积攒 50 次，全站默认不限。所有项目的三个查询入口和公钥集共用限额。GET、HEAD 都计数，返回 `204` 或参数错误也会消耗额度。共用出口的客户端宜错开检查时间。
+
 ### 3.3 读取筛选结果
 
 下面是指定 `os=linux&arch=x86_64` 的 `200` 示例。示例签名为占位文本，实际响应必须使用真实签名。
@@ -268,6 +270,7 @@ curl -i --get 'https://dist.dn7.cn/dn7-distribution/latest.json' \
 | `200 OK` | 读取 `version` 和 `files`。省略摘要、内容不一致或匹配多个文件都会返回 `200`。客户端自行决定是否更新 |
 | `404` / `410` | 没有可用版本或匹配文件 / 指定版本已下架。保留现有程序 |
 | `422` | 检查参数名称、重复项、空值、平台规范名和摘要格式 |
+| `429 Too Many Requests` | 按 `Retry-After` 指定的秒数等待后重试。连续受限时延长间隔，达到重试上限则保留当前安装，稍后再检查 |
 
 直接运行的独立程序可以对当前可执行文件计算摘要。安装器或压缩包在安装时会改变文件形态，应在**验签且安装成功后**保存原始安装包的 SHA-256。下载失败、安装中断或回退时不要记录候选包的摘要。若项目只切换版本标签也需要更新界面，可省略摘要以获取标签。
 
@@ -310,6 +313,8 @@ node check-dn7.cjs dn7-distribution linux x86_64 latest v0.1.4 \
   e8c8691dca3b5c6957e7e6e2a9b752358161e4c1bfaf1ba283cf86cbf459a315
 ```
 
+示例遇到 `429` 最多重试三次，依次等待 1、2、4 秒。若 `Retry-After` 要求等待更久，则按其秒数等待。超过 60 秒或格式无效时结束本次检查。
+
 `204` 时打印 `Installed file unchanged`。`200` 时列出版本、是否较新和匹配路径。仅下载模式会对实际文件做验签，成功输出 `Verified file` 和该制品的摘要。文件名为 `payload`，验证后可删除临时目录。接入时请从当前应用读取项目、平台、版本及实际安装包摘要。
 
 <details>
@@ -324,6 +329,7 @@ const { mkdtemp, rename, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { pipeline } = require('node:stream/promises')
+const { setTimeout: sleep } = require('node:timers/promises')
 const semver = require('semver')
 
 const origin = 'https://dist.dn7.cn'
@@ -336,11 +342,16 @@ const encode = s => encodeURIComponent(s).replace(/[!'()*]/g,
 const isHash = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
 
 async function request(url, artifact = false) {
-  const response = await fetch(url, { redirect:'error', cache:'no-store',
-    signal:AbortSignal.timeout(artifact ? 600000 : 15000), headers:{'Accept-Encoding':'identity'} })
-  if (response.status === 204 && !artifact) return response
-  if (response.status !== 200) throw Error('HTTP ' + response.status)
-  return response
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url, { redirect:'error', cache:'no-store',
+      signal:AbortSignal.timeout(artifact ? 600000 : 15000), headers:{'Accept-Encoding':'identity'} })
+    if (response.status === 200 || (!artifact && response.status === 204)) return response
+    await response.body?.cancel()
+    if (response.status !== 429 || attempt >= 3) throw Error('HTTP ' + response.status)
+    const seconds = Number(response.headers.get('Retry-After') ?? 1)
+    if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 60) throw Error('HTTP 429')
+    await sleep(Math.max(seconds, 2 ** attempt) * 1000)
+  }
 }
 
 async function readJSON(response) {
@@ -494,6 +505,7 @@ dn7-distribution verify --public-key keys.json mirror my-app latest \
 - [ ] 覆盖项目支持的系统和架构，确认缺包时自动选版可回退，手动锁定目标缺包返回 `404`。固定版本查询覆盖 `none` 和缺包不回退。
 - [ ] 三个入口各测无筛选、仅系统、仅架构和双维查询，核对已选维度省略、未选维度保留及 `null` 处理。查询时不额外请求第二份元数据。
 - [ ] 唯一文件摘要相同返回 `204`，不解析正文、不下载文件。省略摘要、摘要不同或多文件匹配时返回 `200`。覆盖非法、重复摘要返回 `422`。
+- [ ] 模拟查询返回 `429` 后恢复，检查重试至少等待 `Retry-After` 指定的秒数。持续限流时确认客户端按上限停止重试。
 - [ ] 验证 `v1.10.0 > v1.9.0`，旧版本不降级。同一版本不同摘要需排查。下载或安装失败不能更新本地安装摘要。
 - [ ] 使用测试夹具模拟错误公钥、错误签名、摘要不符、截断下载、越界路径和跨域地址。均须停止安装，清理临时文件，保留现有程序。离线校验覆盖平台省略和缺失文件。
 - [ ] 将最终映射、接入配置、检查命令和回退方式写入目标仓库 README。说明哪些步骤使用模拟数据、临时站或真实 Release。

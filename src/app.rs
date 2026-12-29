@@ -216,7 +216,7 @@ pub async fn serve(
 
     let readers = Readers::open(&store.root).map_err(|e| io::Error::other(e.1))?;
     let catalog = readers
-        .run(public::Catalog::load)
+        .run(|db| public::Catalog::load(db, None))
         .map_err(|e| io::Error::other(e.1))?;
     let s = Site(Arc::new(Inner {
         catalog: arc_swap::ArcSwapOption::from_pointee(catalog),
@@ -260,7 +260,9 @@ pub async fn serve(
                     Err(_) => eprintln!("cannot expire inactive IP digests"),
                 }
             }
-            if meter.catalog.load().is_none() && meter.refresh_catalog().is_err() {
+            if let Some(snapshot) = meter.catalog.load().as_ref() {
+                snapshot.api_limits.prune();
+            } else if meter.refresh_catalog().is_err() {
                 eprintln!("cannot refresh public catalog")
             }
             if meter.traffic.flush(&meter).is_err() {

@@ -128,6 +128,7 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 | `404` | 项目不存在或停用、版本不存在、无有效目标或无匹配文件 |
 | `410` | 指定的固定版本已下架 |
 | `422` | 参数重复、未知、为空、平台名不规范或摘要格式不合法 |
+| `429` | 达到[公开 API 限额](#公开-api-限流)。响应带 `Retry-After: 1`，至少等待指定秒数再重试，连续受限时延长间隔并限制重试次数 |
 
 上文的 `abc` 示例经 `GET /xxx/latest.json?os=linux&arch=aarch64` 选中时返回以下结构。为便于阅读，示例以占位符代替实际签名。
 
@@ -148,6 +149,20 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 - `url` 为站点根相对路径，指向选中的固定版本。版本和各路径段按 UTF-8 分别转义，`+` 编码为 `%2B`。使用预设的 HTTPS 站点根地址解析。
 - `files` 每项都包含 `url`、`bytes`、`sha256` 和 `signature`。请求已指定的维度省略，未指定的维度保留，值可能为 `null`。只传 `os` 时返回 `arch`，只传 `arch` 时返回 `os`，未指定平台时两者都返回。
 - 已知唯一目标内容为 `abc` 时，在示例查询后追加 `&installed_sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` 会得到 `204`。检查状态后再解析 JSON。下载文件的 `ETag` 仍可用于断点续传。
+
+### 公开 API 限流
+
+所有项目的 `latest.json`、`preview.json`、固定版本的 `manifest.json` 和公钥集 `/.well-known/dn7-distribution.json` 共用限额。GET 和 HEAD 各计一次，返回 `204` 或查询出错也计入。目录、302 跳转、文件下载、管理和发布接口沿用各自规则。
+
+默认每个来源每秒补充 20 次请求额度，最多积攒 50 次。额度用完后，每 50 毫秒恢复一次。来源按站点可信代理设置识别，IPv4 按单地址、IPv6 按 `/64` 网段计算。全站默认不限速。
+
+管理员在「站点设置 → 公开 API 限流」保存后立即生效。管理请求须携带管理员会话和 `X-DN7-Admin: 1` 请求头。`GET /admin/api/settings` 返回下列字段。向同一路径发送 `PATCH` 可单独保存此卡片，恢复默认值时提交 `{"card":"api_limits","api_rps":0,"api_ip_rps":20,"api_ip_burst":50}`。
+
+| 字段 | 整数范围 | 含义 |
+| --- | --- | --- |
+| `api_rps` | 0–1000000 | 全站每秒请求数。0 关闭全站限制，启用时最多积攒一秒的额度 |
+| `api_ip_rps` | 0–1000000 | 单 IP 每秒请求数。0 关闭单 IP 限制 |
+| `api_ip_burst` | 1–1000000 | 单 IP 可积攒的最大请求次数。仅在单 IP 限制启用时生效 |
 
 ### 校验平台更新
 

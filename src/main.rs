@@ -1,5 +1,6 @@
 //! Standalone distribution site.
 mod admin;
+mod api_limits;
 mod app;
 mod auth;
 mod config;

@@ -107,11 +107,13 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
-            echo '`latest.json`、`preview.json` 和指定版本的 `manifest.json` 直接返回逐文件签名。传入 `installed_sha256` 时，仅在唯一匹配文件的摘要相同时返回 204 空正文。旧版分离签名已移除，请同步更新客户端和 GitHub Action。'
+            echo '公开 API 新增限流。版本查询和公钥请求共享额度，默认单 IP 每秒补充 20 次，突发容量 50 次，全站不限。管理员可在「站点设置 → 公开 API 限流」调整，保存立即生效。'
+            echo
+            echo '客户端收到 HTTP 429 后请按 `Retry-After` 指定的秒数等待再重试。目录、文件下载和发布 API 沿用原有规则。'
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "已有 v1、v2、v3 数据库须停服备份并验证恢复，再用新版程序对隔离副本执行 migrate，确认升级至 v4 后切换。若自动同步在旧站验签失败，升级后用原标签重跑同步。详见[升级说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#平台元数据升级)。"
+            echo "升级前请备份并验证恢复。从 v0.1.5 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
             echo
             echo '### SHA-256'
             echo '```text'

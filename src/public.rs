@@ -55,17 +55,20 @@ pub struct Catalog {
     keys: axum::body::Bytes,
     pub purge: Vec<(String, Option<i64>)>,
     config: Settings,
+    pub(crate) api_limits: crate::api_limits::ApiLimits,
     index: Vec<Row>,
     projects: BTreeMap<String, Project>,
 }
 
 impl Catalog {
-    pub fn load(db: &rusqlite::Connection) -> Result<Self> {
+    pub fn load(db: &rusqlite::Connection, previous: Option<&Self>) -> Result<Self> {
+        let config = settings(db)?;
         let mut catalog = Self {
             keys: serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]})
                 .to_string()
                 .into(),
-            config: settings(db)?,
+            api_limits: crate::api_limits::ApiLimits::new(&config, previous.map(|p| &p.api_limits)),
+            config,
             purge: Vec::new(),
             index: Vec::new(),
             projects: BTreeMap::new(),
@@ -176,6 +179,17 @@ impl Catalog {
             catalog.purge.push((r.get(1)?, Some(r.get(0)?)));
         }
         Ok(catalog)
+    }
+
+    fn query(
+        &self,
+        ip: std::net::IpAddr,
+        serve: impl FnOnce() -> Result<Response>,
+    ) -> Result<Response> {
+        if !self.api_limits.allow(ip)? {
+            return Ok(([(axum::http::header::RETRY_AFTER, "1")], BUSY).into_response());
+        }
+        serve()
     }
 
     fn lookup(&self, segments: &[String], is_dir: bool) -> Result<Page> {
@@ -382,34 +396,40 @@ pub async fn browse(
         if !is_dir {
             match parts.as_slice() {
                 [root, file] if root == ".well-known" && file == "dn7-distribution.json" => {
-                    return Ok((
-                        [(axum::http::header::CONTENT_TYPE, "application/json")],
-                        snapshot.keys.clone(),
-                    )
-                        .into_response());
+                    return snapshot.query(ip.client_ip, || {
+                        Ok((
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            snapshot.keys.clone(),
+                        )
+                            .into_response())
+                    });
                 }
                 [slug, file] if matches!(file.as_str(), "latest.json" | "preview.json") => {
-                    let project = snapshot.projects.get(slug).ok_or(MISSING)?;
-                    let selection = Selection::parse(&uri)?;
-                    let name = file.strip_suffix(".json").ok_or(MISSING)?;
-                    let version = project
-                        .pointers
-                        .get(name)
-                        .ok_or(MISSING)?
-                        .select(&selection)?;
-                    let release = project.releases.get(version).ok_or(MISSING)?;
-                    return release.files.respond(version, &selection);
+                    return snapshot.query(ip.client_ip, || {
+                        let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                        let selection = Selection::parse(&uri)?;
+                        let name = file.strip_suffix(".json").ok_or(MISSING)?;
+                        let version = project
+                            .pointers
+                            .get(name)
+                            .ok_or(MISSING)?
+                            .select(&selection)?;
+                        let release = project.releases.get(version).ok_or(MISSING)?;
+                        release.files.respond(version, &selection)
+                    });
                 }
                 [slug, version, file]
                     if file == "manifest.json"
                         && !matches!(version.as_str(), "latest" | "preview") =>
                 {
-                    let project = snapshot.projects.get(slug).ok_or(MISSING)?;
-                    if project.removed.contains(version) {
-                        return Err(Error(axum::http::StatusCode::GONE, "release removed"));
-                    }
-                    let release = project.releases.get(version).ok_or(MISSING)?;
-                    return release.files.respond(version, &Selection::parse(&uri)?);
+                    return snapshot.query(ip.client_ip, || {
+                        let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                        if project.removed.contains(version) {
+                            return Err(Error(axum::http::StatusCode::GONE, "release removed"));
+                        }
+                        let release = project.releases.get(version).ok_or(MISSING)?;
+                        release.files.respond(version, &Selection::parse(&uri)?)
+                    });
                 }
                 _ => {}
             }

@@ -701,26 +701,30 @@ function settings(s, account, proxy) {
     <button data-task="account" aria-pressed="${account}">${icon('user')}账号与密码</button>
   </div>`
   if (account) return accountForm()
-  const limits = {
-    max_connections: '全站并发', mbps: '全站带宽',
-    per_ip: '单 IP 并发', ip_mbps: '单 IP 带宽',
-    connection_mbps: '单连接带宽'
-  }
-  const card = (id,symbol,title,body) => `<details id="${id}-card" ${id === 'site' ? 'open' : ''}>
-    <summary>${icon(symbol)}<span>${title}</span><span class="card-status"></span>${icon('down')}</summary>
+  const labels = {site:'下载站', proxy:'可信代理', limits:'下载限制', api_limits:'公开 API 限流'}
+  const card = (id,symbol,body) => `<details id="${id}-card" ${id === 'site' ? 'open' : ''}>
+    <summary>${icon(symbol)}<span>${labels[id]}</span><span class="card-status"></span>${icon('down')}</summary>
     <form method="post">${body}${errorBox}
-      <div class="save"><button type="submit" class="primary">${icon('check')}保存${title}</button></div>
+      <div class="save"><button type="submit" class="primary">${icon('check')}保存${labels[id]}</button></div>
     </form></details>`
   const siteFields = `<div class="grid">${field('title','站点名称',s.title)}
     ${field('footer','页脚',s.footer,'')}${field('github','GitHub 地址',s.github,'required type=url')}
     ${field('logo','Logo 地址（留空使用默认图标）',s.logo,'type=url')}</div>`
+  const limitField = (name,label,unit,min=0,max=1000000) =>
+    `<label>${label}<span class="limit-field">
+      <input name="${name}" value="${s[name]}" required type="number" min="${min}" max="${max}">
+      <span>${unit}</span></span></label>`
   const limitFields = `<div class="grid limits">
-    ${Object.entries(limits).map(([k,label]) => {
-      const bandwidth = k.endsWith('mbps')
-      return `<label>${label}<span class="limit-field">
-        <input name="${k}" value="${s[k]}" required type="number" min="${bandwidth ? 0 : 1}" max="${bandwidth ? 1000000 : 10000}">
-        <span>${bandwidth ? 'Mbps' : '个'}</span></span></label>`
-    }).join('')}</div>`
+    ${limitField('max_connections','全站并发','个',1,10000)}
+    ${limitField('mbps','全站带宽','Mbps')}
+    ${limitField('per_ip','单 IP 并发','个',1,10000)}
+    ${limitField('ip_mbps','单 IP 带宽','Mbps')}
+    ${limitField('connection_mbps','单连接带宽','Mbps')}</div>`
+  const apiFields = `<div class="grid api-limits">
+    ${limitField('api_rps','全站速率','次/秒')}
+    ${limitField('api_ip_rps','单 IP 速率','次/秒')}
+    ${limitField('api_ip_burst','单 IP 突发容量','次',1)}</div>
+    <small>版本查询与公钥请求共享限额。速率设为 0 表示不限。</small>`
   const proxyFields = `<div id="proxy-addresses">
     <div class="ip-head"><b>当前请求</b><button type="button" class="link">${icon('refresh')}重新检测</button></div>
     <div aria-live="polite" aria-atomic="true">
@@ -740,23 +744,32 @@ function settings(s, account, proxy) {
         <small class="proxy-help"></small></div>
     </div></fieldset>`
   main.insertAdjacentHTML('beforeend', `<div id="settings">
-    ${card('site','external','下载站',siteFields)}
-    ${card('proxy','network','可信代理',proxyFields)}
-    ${card('limits','download','下载限制',limitFields)}
+    ${card('site','external',siteFields)}
+    ${card('proxy','network',proxyFields)}
+    ${card('limits','download',limitFields)}
+    ${card('api_limits','code',apiFields)}
   </div>`)
+  const {api_ip_rps: ipRate, api_ip_burst: burst} = $('#api_limits-card form').elements
+  const syncBurst = () => { burst.disabled = ipRate.valueAsNumber === 0 }
+  ipRate.oninput = syncBurst
+  syncBurst()
   const summary = () => {
-    const rate = value => value ? value+' Mbps' : '不限速'
-    $('#limits-card .card-status').textContent = '全站 '+rate(s.mbps)+' · 单 IP '+rate(s.ip_mbps)
+    const rate = (value, unit) => value ? value+' '+unit : '不限速'
+    $('#limits-card .card-status').textContent = '全站 '+rate(s.mbps,'Mbps')+' · 单 IP '+rate(s.ip_mbps,'Mbps')
+    $('#api_limits-card .card-status').textContent = '全站 '+rate(s.api_rps,'次/秒')+' · 单 IP '+rate(s.api_ip_rps,'次/秒')
   }
   summary()
-  for (const id of ['site','limits']) {
-    form($('#'+id+'-card form'), async data => {
-      if (id === 'limits') for (const k in limits) data[k] = Number(data[k])
+  for (const id of ['site','limits','api_limits']) {
+    const node = $('#'+id+'-card form')
+    form(node, async data => {
+      if (id === 'api_limits' && burst.disabled) data.api_ip_burst = s.api_ip_burst
+      if (id !== 'site') for (const k in data) data[k] = Number(data[k])
       await api('/settings',{card:id,...data},'PATCH')
+      if (!node.isConnected) return
       Object.assign(s,data)
-      if (!$('#settings')) return
+      if (id === 'api_limits' && burst.disabled) burst.value = s.api_ip_burst
       summary()
-      notify(id === 'limits' ? '下载限制已保存' : '下载站已保存')
+      notify(labels[id]+'已保存')
     })
   }
   proxyForm(proxy)

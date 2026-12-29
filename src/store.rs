@@ -116,6 +116,9 @@ pub struct Settings {
     pub mbps: u32,
     pub ip_mbps: u32,
     pub connection_mbps: u32,
+    pub api_rps: u32,
+    pub api_ip_rps: u32,
+    pub api_ip_burst: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -129,6 +132,9 @@ impl Default for Settings {
             mbps: 100,
             ip_mbps: 30,
             connection_mbps: 24,
+            api_rps: 0,
+            api_ip_rps: 20,
+            api_ip_burst: 50,
         }
     }
 }
@@ -360,7 +366,10 @@ impl Site {
         tokio::task::block_in_place(|| {
             // Serialize reloads so an older snapshot can never replace a newer one.
             let _guard = self.refresh.lock().map_err(|_| INTERNAL)?;
-            let result = self.readers.run(crate::public::Catalog::load);
+            let previous = self.catalog.load_full();
+            let result = self
+                .readers
+                .run(|db| crate::public::Catalog::load(db, previous.as_deref()));
             // Fail closed after a committed takedown. The background task retries.
             let catalog = result.inspect_err(|_| self.catalog.store(None))?;
             self.catalog.store(Some(Arc::new(catalog)));

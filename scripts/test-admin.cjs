@@ -384,13 +384,14 @@ module.exports = async (browser, origin, password) => {
   await p.goForward()
   await p.locator('[data-id=demo][aria-pressed=true]').waitFor()
   await click('设置')
-  const checkUnits = async (expectedMbps=100) => {
+  const checkUnits = async (expectedMbps=100, all=0, perIP=20, burst=50) => {
     const settings = p.locator('#settings')
     await settings.waitFor()
     assert.ok(!(await settings.textContent()).includes('带宽单位为'))
-    assert.deepEqual(await settings.locator('details').evaluateAll(cards => cards.map(c=>c.open)),[true,false,false])
-    assert.equal(await settings.locator('button[type=submit]').count(),3)
+    assert.deepEqual(await settings.locator('details').evaluateAll(cards => cards.map(c=>c.open)),[true,false,false,false])
+    assert.equal(await settings.locator('button[type=submit]').count(),4)
     await settings.locator('#limits-card summary').click()
+    await settings.locator('summary').filter({hasText:'公开 API 限流'}).click()
     const units = await settings.locator('input[type=number]').evaluateAll(inputs => inputs.map(input => {
       const unit = input.nextElementSibling
       const a = input.getBoundingClientRect()
@@ -402,12 +403,14 @@ module.exports = async (browser, origin, password) => {
     assert.deepEqual(units.map(row => row.slice(0,4)), [
       ['max_connections',128,'个',true], ['mbps',expectedMbps,'Mbps',true],
       ['per_ip',12,'个',true], ['ip_mbps',30,'Mbps',true],
-      ['connection_mbps',24,'Mbps',true]
+      ['connection_mbps',24,'Mbps',true],
+      ['api_rps',all,'次/秒',true], ['api_ip_rps',perIP,'次/秒',true], ['api_ip_burst',burst,'次',true]
     ])
     const [site, siteRate, ip, ipRate, connection] = units.map(row => row[4])
     assert.equal(site, siteRate)
     assert.equal(ip, ipRate)
     assert.ok(site < ip && ip < connection)
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }
   await checkUnits()
   await fill('mbps','111')
@@ -418,10 +421,27 @@ module.exports = async (browser, origin, password) => {
   const readSite = async () => (await p.request.get(origin+'/admin/api/settings',{headers})).json()
   assert.equal((await readSite()).mbps,100)
   await fill('title','Unsaved')
+  await fill('api_rps','321')
+  await fill('api_ip_rps','0')
+  assert.ok(await p.locator('[name=api_ip_burst]').isDisabled())
+  await fill('api_ip_rps','17')
+  await fill('api_ip_burst','0')
+  assert.equal(await p.locator('[name=api_ip_burst]').evaluate(input=>input.checkValidity()),false)
+  await fill('api_ip_burst','29')
   await click('保存下载限制')
   await p.getByText('下载限制已保存').waitFor()
   assert.equal((await readSite()).mbps,111)
-  assert.equal((await readSite()).title,'New Brand')
+  assert.equal((await readSite()).api_ip_rps,20)
+  await fill('mbps','222')
+  const savedApi = p.waitForRequest(r => r.url() === origin+'/admin/api/settings' && r.method() === 'PATCH')
+  await click('保存公开 API 限流')
+  assert.deepEqual((await savedApi).postDataJSON(), {card:'api_limits',api_rps:321,api_ip_rps:17,api_ip_burst:29})
+  await p.getByText('公开 API 限流已保存').waitFor()
+  const savedSettings = await readSite()
+  assert.equal(savedSettings.api_ip_rps,17)
+  assert.equal(savedSettings.title,'New Brand')
+  assert.equal(savedSettings.mbps,111)
+  assert.equal(await p.locator('[name=mbps]').inputValue(),'222')
   await p.locator('#proxy-card summary').click()
   const diagnosis = p.locator('#proxy-addresses')
   await diagnosis.getByText('可信代理未启用').waitFor()
@@ -465,7 +485,15 @@ module.exports = async (browser, origin, password) => {
       assert.ok(title.y < controls.y)
     }
   }
-  await checkUnits(111)
+  await checkUnits(111,321,17,29)
+  await fill('api_ip_burst','37')
+  await fill('api_ip_rps','0')
+  await click('保存公开 API 限流')
+  await p.getByText('公开 API 限流已保存').waitFor()
+  const disabled = await readSite()
+  assert.equal(disabled.api_ip_rps,0)
+  assert.equal(disabled.api_ip_burst,29)
+  assert.equal(await p.locator('[name=api_ip_burst]').inputValue(),'29')
   await click('API Key')
   await choose('demo').waitFor()
   assert.equal(await choose('demo').getAttribute('aria-pressed'), 'true')

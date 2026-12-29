@@ -116,6 +116,9 @@ def exercise(d):
         publish(s,key,'v4.0.0',{NAME:{},'manifest.linux.aarch64.json':{}},'none')
         publish(s,key,'v3.0.0-rc1',{NAME:{}})
         publish(s,key,'v3.1.0-rc1',{'linux-only':{},'aarch64-only':{}})
+        # The filter matrix issues over 150 queries in one burst on this site.
+        s.call('/admin/api/settings', dict(card='api_limits', api_rps=0,
+                                         api_ip_rps=20, api_ip_burst=256), 'PATCH')
         metadata(s)
         ptr='/admin/api/projects/demo/pointers/latest'
         s.call(ptr,{'version':'v1.10.0'},'PUT')

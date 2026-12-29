@@ -50,6 +50,7 @@ jobs:
           python3 -B tests/versions.py
           python3 -B tests/signing.py
           python3 -B tests/platforms.py
+          python3 -B tests/api_limits.py
           python3 -B tests/transfer.py
       - name: Publish through the local Action over HTTPS
         if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'

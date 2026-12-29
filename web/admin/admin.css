@@ -361,6 +361,10 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 0 2px 12px }
 .tabs [aria-pressed=true] { color: var(--blue); font-weight: 600; border-color: var(--blue) }
 .limits label:last-child { grid-column: 2 }
+@media(min-width:701px) {
+  .grid.api-limits { grid-template-columns: repeat(3,minmax(0,1fr)) }
+}
+.limit-field input:disabled { color: var(--muted); background: var(--soft); cursor: not-allowed }
 .limit-field { display: block; position: relative; margin-top: 5px }
 .limit-field input[type=number] { margin-top: 0; padding-inline-end: 4.75em }
 .limit-field span {
@@ -411,8 +415,8 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 @media(max-width:700px) {
   #settings summary { padding: 16px; font-size: 15px; gap: 8px }
   #settings form { padding: 0 16px 16px }
-  #limits-card .card-status { display: none }
-  #limits-card summary>svg:last-child { margin-left: auto }
+  #limits-card .card-status,#api_limits-card .card-status { display: none }
+  #limits-card summary>svg:last-child,#api_limits-card summary>svg:last-child { margin-left: auto }
 }
 #account .grid,#settings .grid { gap: 16px 22px }
 #account label,#settings label { margin: 0 }

@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "dn7-distribution"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -301,6 +301,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "getrandom 0.4.4",
+ "hashlink",
  "percent-encoding",
  "ring",
  "rpassword",
