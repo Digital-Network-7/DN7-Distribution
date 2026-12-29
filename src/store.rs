@@ -253,6 +253,18 @@ impl Store {
                 "incompatible database, use a fresh DN7 Distribution data directory",
             ));
         }
+        // Both layouts used schema v1. Reject the old mandatory column
+        // before serving requests that cannot insert a project.
+        if db
+            .prepare("SELECT * FROM projects LIMIT 0")?
+            .column_names()
+            .any(|name| name == "description")
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "obsolete projects.description column, see the deployment guide before upgrading",
+            ));
+        }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(Error(StatusCode::CONFLICT, "WAL unavailable"));

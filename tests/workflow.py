@@ -1,5 +1,5 @@
 """Integration tests use disposable sites and a newly initialized database."""
-import ssl, contextlib, hashlib, http.client, json, os, secrets, subprocess, tempfile, time
+import sqlite3, ssl, contextlib, hashlib, http.client, json, os, secrets, subprocess, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -80,7 +80,6 @@ def exercise(d):
         s.call('/admin/api/projects',{'slug':'admin','name':'Other'},expect=422)
         assert b'XXX' in s.call('/')
         # A public request sees only the loaded catalog, even across a DB-only edit.
-        import sqlite3
         db=sqlite3.connect(d/'data'/'distribution.sqlite3')
         db.execute("UPDATE projects SET name='db-only' WHERE slug='xxx'")
         db.commit()
@@ -219,5 +218,114 @@ def exercise(d):
         s.call('/admin/api/releases',{'project':'xxx',**m},expect=409)
     print('Administrator, projects, key isolation, atomic publication, HTTP Range and cleanup OK')
 
+def project_deletion(d):
+    (d/'site.toml').write_text('[server]\nlisten="127.0.0.1:0"\n')
+    cli(d,'init',password=PASSWORD)
+    data=d/'data'
+    projects='/admin/api/projects'
+    target=projects+'/pkg'
+    api='/api/v1/releases'
+    with running(d) as s:
+        s.login()
+        s.call(projects,{'slug':'pkg','name':'测试包','description':'old'},expect=422)
+        s.call(projects,{'slug':'pkg','name':'测试包'},expect=201)
+        s.call(target,{'name':'旧请求','enabled':True,'description':'old'},'PUT',422)
+        assert all('description' not in row for row in s.call(projects))
+        created_id=s.call(projects)[0]['created_id']
+        assert created_id > 0
+        confirm={'confirm':'pkg','created_id':created_id}
+        s.call(projects,{'slug':'pkg-docs','name':'Docs'},expect=201)
+        assert {p['slug']:p['name'] for p in s.call(projects)}=={'pkg':'测试包','pkg-docs':'Docs'}
+        key=s.issue('pkg',permissions=['read','upload','publish','delete'])['key']
+        revoked=s.issue('pkg')
+        s.call('/admin/api/keys/'+revoked['id'],{'action':'revoke'})
+        other=s.issue('pkg-docs',permissions=['read','upload','publish'])['key']
+
+        def upload(token,version,body,publish=True):
+            batch=s.call(api,manifest(version,{'app':body}),key=token,expect=201)
+            base=api+'/'+batch['id']
+            s.call(base+'/files/'+batch['files'][0]['id'],body,'PUT',key=token)
+            if publish:
+                s.call(base+'/publish',{},key=token)
+            return batch['id']
+
+        live=upload(key,'v1.0.0',b'old')
+        pending=upload(key,'v2.0.0',b'draft',publish=False)
+        removed=upload(key,'v0.9.0',b'gone')
+        s.call(api+'/'+removed,method='DELETE',key=key)
+        s.call(target+'/pointers/latest',{'version':'v1.0.0'},'PUT')
+        sibling=upload(other,'v1.0.0',b'docs')
+        assert s.call('/pkg-docs/v1.0.0/app')==b'docs'
+        assert s.call('/pkg/v1.0.0/app')==b'old'
+        assert {p['project'] for p in s.call('/admin/api/overview')['project_days']}=={'pkg','pkg-docs'}
+
+        # A key with release deletion rights still needs an administrator session here.
+        for token in (None,key):
+            Client(s.host).call(target,confirm,'DELETE',401,key=token)
+        for body in (None,{},dict(confirm='pkg'),dict(confirm,confirm='pkg-docs')):
+            s.call(target,body,'DELETE',422)
+        assert {r['id']:r['status'] for r in s.call(api,key=key)}=={
+            live:'published',pending:'pending',removed:'removed'}
+        assert (data/'releases'/live).is_dir() and (data/'staging'/pending).is_dir()
+        s.call('/pkg/v0.9.0/app',expect=410)
+        s.call('/pkg/latest/app',expect=302)
+        metadata=['v1.0.0/manifest.json','v1.0.0/manifest.json.sig','latest.json','preview.json.sig']
+        for path in metadata:
+            s.call('/pkg/'+path)
+
+        # Leave one download in the meter when the project disappears.
+        assert s.call('/pkg/v1.0.0/app')==b'old'
+        # A failed audit insert must roll back keys, releases and queued cleanup.
+        with sqlite3.connect(data/'distribution.sqlite3') as db:
+            db.execute("""CREATE TRIGGER cancel_delete BEFORE INSERT ON events
+                WHEN new.action='project_deleted' BEGIN SELECT raise(ABORT,'rollback'); END""")
+        s.call(target,confirm,'DELETE',409)
+        with sqlite3.connect(data/'distribution.sqlite3') as db:
+            assert not db.execute("SELECT 1 FROM events WHERE action='project_purge'").fetchone()
+            db.execute('DROP TRIGGER cancel_delete')
+        assert s.call(api+'/'+live,key=key)['status']=='published'
+        assert s.call('/pkg/latest.json')['version']=='v1.0.0'
+        assert s.call(target,confirm,'DELETE')=={'ok':True}
+        s.call(target,confirm,'DELETE',404)
+        for path in ['', 'v1.0.0/', 'v1.0.0/app', 'v0.9.0/app', 'latest/app', *metadata]:
+            s.call('/pkg/'+path,expect=404)
+        s.call(api,key=key,expect=401)
+        stats=s.call('/admin/api/overview')
+        assert (stats['downloads'],stats['unique_ips'],stats['traffic'])==(3,1,10)
+        assert sum(day['downloads'] or 0 for day in stats['days'])==3
+        assert [(p['project'],p['downloads'],p['traffic']) for p in stats['project_days']]==[('pkg-docs',1,4)]
+        assert [(e['actor'],e['subject']) for e in stats['events'] if e['action']=='project_deleted']==[('admin','pkg')]
+
+        with contextlib.closing(sqlite3.connect(data/'distribution.sqlite3')) as db:
+            assert db.execute('SELECT slug FROM projects').fetchall()==[('pkg-docs',)]
+            for table in ('keys','project_days','releases','pointers'):
+                assert not db.execute(f"SELECT 1 FROM {table} WHERE project='pkg'").fetchone(),table
+            for table in ('files','manifests'):
+                assert db.execute(f'SELECT release FROM {table}').fetchall()==[(sibling,)],table
+            assert not db.execute('PRAGMA foreign_key_check').fetchall()
+        paths=[data/base/rid for base in ('staging','releases') for rid in (live,pending,removed)]
+        # Restart before the next sweep. Recovery must not depend on memory.
+    with running(d) as s:
+        s.login()
+        for _ in range(140):
+            if not any(p.exists() for p in paths): break
+            time.sleep(.05)
+        assert not any(p.exists() for p in paths)
+        assert s.call(api+'/'+sibling,key=other)['status']=='published'
+        assert s.call('/pkg-docs/latest.json')['version']=='v1.0.0'
+        assert s.call('/pkg-docs/v1.0.0/app')==b'docs'
+
+        s.call(projects,{'slug':'pkg','name':'New'},expect=201)
+        assert {p['slug']:p['downloads'] for p in s.call(projects)}=={'pkg':0,'pkg-docs':2}
+        s.call(api,key=key,expect=401)
+        replacement=s.issue('pkg')['key']
+        assert upload(replacement,'v1.0.0',b'new')!=live
+        # A stale dialog or delayed retry must not delete the replacement.
+        s.call(target,confirm,'DELETE',409)
+        assert s.call('/pkg/v1.0.0/app')==b'new'
+        assert s.call('/pkg/latest.json')['version']=='v1.0.0'
+    print('Project deletion, isolation and path reuse OK')
+
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp: exercise(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp: project_deletion(Path(tmp))

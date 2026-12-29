@@ -25,7 +25,6 @@ CREATE TABLE events (
 CREATE TABLE projects (
     slug TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    description TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     updated INTEGER NOT NULL,
     limit_bytes INTEGER NOT NULL DEFAULT 0 CHECK(limit_bytes>=0),

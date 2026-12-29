@@ -33,6 +33,20 @@ def fresh_schema(d):
             assert (day['downloads'] is None) == (day['day'] < first_day)
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT count(*) FROM download_ips').fetchone()==(0,)
+        assert [r[1] for r in db.execute('PRAGMA table_info(projects)')]==[
+            'slug', 'name', 'enabled', 'updated', 'limit_bytes', 'policy']
+        db.execute("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        db.execute("INSERT INTO projects(slug,name,description,updated) VALUES ('pkg','Keep','Remove',0)")
+    for mode in ('serve','cleanup'):
+        assert 'projects.description' in cli(d,mode,success=False).stderr
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT name,description FROM projects').fetchone()==('Keep','Remove')
+        db.execute('ALTER TABLE projects DROP COLUMN description')
+        assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
+    with running(d) as s:
+        s.login(username='custom')
+        assert s.call('/admin/api/projects')[0]['name']=='Keep'
+        assert b'Keep' in s.call('/') and b'Remove' not in s.call('/')
     for app,version in [(0,1),(0x444E3744,2)]:
         with sqlite3.connect(path) as db:
             db.execute('PRAGMA application_id='+str(app))

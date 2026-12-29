@@ -30,7 +30,6 @@ fn esc(s: &str) -> String {
 struct Row {
     name: String,
     title: String,
-    detail: String,
     stamp: i64,
     bytes: Option<u64>,
     digest: String,
@@ -53,7 +52,7 @@ struct Release {
 }
 pub struct Catalog {
     metadata: BTreeMap<String, axum::body::Bytes>,
-    pub purge: Vec<String>,
+    pub purge: Vec<(String, Option<i64>)>,
     config: Settings,
     index: Vec<Row>,
     projects: BTreeMap<String, Project>,
@@ -68,9 +67,8 @@ impl Catalog {
             index: Vec::new(),
             projects: BTreeMap::new(),
         };
-        let mut q = db.prepare(
-            "SELECT slug,name,description,updated FROM projects WHERE enabled=1 ORDER BY slug",
-        )?;
+        let mut q =
+            db.prepare("SELECT slug,name,updated FROM projects WHERE enabled=1 ORDER BY slug")?;
         let mut rows = q.query([])?;
         while let Some(r) = rows.next()? {
             let name: String = r.get(0)?;
@@ -78,8 +76,7 @@ impl Catalog {
             catalog.index.push(Row {
                 name,
                 title: r.get(1)?,
-                detail: r.get(2)?,
-                stamp: r.get(3)?,
+                stamp: r.get(2)?,
                 ..Row::default()
             });
         }
@@ -113,8 +110,7 @@ impl Catalog {
             release.files.insert(
                 path,
                 FileInfo {
-                    project: slug.into(),
-                    release: r.get(2)?,
+                    release: r.get::<_, String>(2)?.into(),
                     id: r.get(5)?,
                     len: r.get::<_, i64>(6)? as u64,
                     digest: r.get(7)?,
@@ -144,8 +140,16 @@ impl Catalog {
                 p.removed.insert(r.get(1)?);
             }
             if r.get::<_, bool>(3)? {
-                catalog.purge.push(r.get(2)?);
+                catalog.purge.push((r.get(2)?, None));
             }
+        }
+        let mut pending = db.prepare(
+            "SELECT id,subject FROM events WHERE action='project_purge'
+             AND NOT EXISTS (SELECT 1 FROM releases WHERE id=events.subject)",
+        )?;
+        let mut cursor = pending.query([])?;
+        while let Some(r) = cursor.next()? {
+            catalog.purge.push((r.get(1)?, Some(r.get(0)?)));
         }
         let key =
             serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]}).to_string();
@@ -294,9 +298,6 @@ fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
                 r.stamp,
                 r.stamp
             );
-            if !r.detail.is_empty() {
-                let _ = write!(body, "<small>{}</small>", esc(&r.detail));
-            }
             if r.bytes.is_some() {
                 let _ = write!(
                     body,

@@ -27,7 +27,10 @@ pub fn routes() -> Router<Site> {
             "/projects/{project}/pointers/{name}",
             put(crate::versions::pin),
         )
-        .route("/projects/{project}", put(edit_project))
+        .route(
+            "/projects/{project}",
+            put(edit_project).delete(delete_project),
+        )
         .route("/releases/{id}/channel", put(crate::versions::classify))
         .route("/keys", get(keys).post(create_key))
         .route("/keys/{id}", post(key_action))
@@ -52,29 +55,29 @@ fn text(s: &str, max: usize) -> bool {
 struct Create {
     slug: String,
     name: String,
-    #[serde(default)]
-    description: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
     name: String,
     enabled: bool,
-    #[serde(default)]
-    description: String,
 }
 async fn projects(State(s): State<Site>) -> Reply {
     s.traffic.flush(&s)?;
     Ok(Json(s.read(|db| {
         Ok(rows(
             db,
-            "SELECT p.*,(SELECT coalesce(sum(f.bytes),0) FROM files f JOIN releases u ON u.id=f.release
+            "SELECT p.*,coalesce(c.created_id,0) created_id,(SELECT coalesce(sum(f.bytes),0) FROM files f JOIN releases u ON u.id=f.release
                     WHERE u.project=p.slug AND u.status!='removed') used_bytes,coalesce(r.versions,0) versions, max(p.updated,coalesce(r.changed,0)) last_update,
                     coalesce((SELECT sum(downloads) FROM project_days WHERE project=p.slug),0) downloads
              FROM projects p LEFT JOIN (
                  SELECT project,sum(status='published') versions,max(updated) changed
                  FROM releases WHERE status!='pending' GROUP BY project
-             ) r ON r.project=p.slug ORDER BY p.slug",
+             ) r ON r.project=p.slug
+             LEFT JOIN (
+                 SELECT subject,max(id) created_id FROM events
+                 WHERE action='project_created' GROUP BY subject
+             ) c ON c.subject=p.slug ORDER BY p.slug",
             [],
         )?
         .into())
@@ -86,7 +89,6 @@ async fn create_project(
 ) -> Result<(StatusCode, Json<serde_json::Value>)> {
     let slug = &v.slug;
     if !text(&v.name, 128)
-        || v.description.len() > 512
         || slug.is_empty()
         || slug.len() > 64
         || slug.starts_with('-')
@@ -100,8 +102,8 @@ async fn create_project(
     }
     s.catalog_change(|db| {
         db.execute(
-            "INSERT INTO projects(slug,name,description,updated) VALUES(?,?,?,?)",
-            params![slug, v.name.trim(), v.description, now()],
+            "INSERT INTO projects(slug,name,updated) VALUES(?,?,?)",
+            params![slug, v.name.trim(), now()],
         )?;
         event(db, "admin", "project_created", slug)
     })?;
@@ -112,13 +114,13 @@ async fn edit_project(
     Path(project): Path<String>,
     Json(v): Json<Edit>,
 ) -> Reply {
-    if !text(&v.name, 128) || v.description.len() > 512 {
+    if !text(&v.name, 128) {
         return Err(BAD);
     }
     s.catalog_change(|db| {
         if db.execute(
-            "UPDATE projects SET name=?,description=?,enabled=?,updated=? WHERE slug=?",
-            params![v.name.trim(), v.description, v.enabled, now(), project],
+            "UPDATE projects SET name=?,enabled=?,updated=? WHERE slug=?",
+            params![v.name.trim(), v.enabled, now(), project],
         )? == 0
         {
             return Err(MISSING);
@@ -133,6 +135,55 @@ async fn edit_project(
             },
             &project,
         )
+    })?;
+    Ok(Json(json!({"ok":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmDelete {
+    confirm: String,
+    created_id: i64,
+}
+
+// Only the session-protected admin router exposes project deletion. A release
+// key with the delete permission can never use it.
+async fn delete_project(
+    State(s): State<Site>,
+    Path(project): Path<String>,
+    input: Option<Json<ConfirmDelete>>,
+) -> Reply {
+    let Json(input) = input.ok_or(BAD)?;
+    if input.confirm != project {
+        return Err(BAD);
+    }
+    s.catalog_change(|db| {
+        // A delayed confirmation must not delete a replacement with the same path.
+        let created_id: i64 = db.query_row(
+            "SELECT coalesce((SELECT max(id) FROM events
+             WHERE action='project_created' AND subject=?1),0) FROM projects WHERE slug=?1",
+            [&project],
+            |r| r.get(0),
+        )?;
+        if input.created_id != created_id {
+            return Err(CONFLICT);
+        }
+        // Keep only opaque batch IDs as durable cleanup work. The reclaimer
+        // consumes them after the new public snapshot is visible.
+        db.execute(
+            "INSERT INTO events(at,actor,action,subject)
+             SELECT ?1,'system','project_purge',id FROM releases WHERE project=?2",
+            params![now(), project],
+        )?;
+        db.execute("DELETE FROM pointers WHERE project=?", [&project])?;
+        db.execute("DELETE FROM keys WHERE project=?", [&project])?;
+        db.execute("DELETE FROM project_days WHERE project=?", [&project])?;
+        // files and manifests cascade from releases.
+        db.execute("DELETE FROM releases WHERE project=?", [&project])?;
+        if db.execute("DELETE FROM projects WHERE slug=?", [&project])? != 1 {
+            return Err(MISSING);
+        }
+        event(db, "admin", "project_deleted", &project)
     })?;
     Ok(Json(json!({"ok":true})))
 }
@@ -364,7 +415,7 @@ async fn overview(State(s): State<Site>) -> Reply {
         )?.into();
         info["events"] = rows(
             db,
-            "SELECT at,actor,action,subject FROM events ORDER BY id DESC LIMIT 40",
+            "SELECT at,actor,action,subject FROM events WHERE action!='project_purge' ORDER BY id DESC LIMIT 40",
             [],
         )?
         .into();

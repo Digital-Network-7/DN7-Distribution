@@ -31,7 +31,7 @@ struct Totals {
 
 #[derive(Default)]
 struct Pending {
-    projects: HashMap<Arc<str>, Totals>,
+    releases: HashMap<Arc<str>, Totals>,
     ips: HashSet<IpAddr>,
 }
 
@@ -47,8 +47,8 @@ struct Fragments {
 }
 
 impl Pending {
-    fn project(&mut self, slug: &Arc<str>) -> &mut Totals {
-        self.projects.entry(Arc::clone(slug)).or_default()
+    fn release(&mut self, id: &Arc<str>) -> &mut Totals {
+        self.releases.entry(Arc::clone(id)).or_default()
     }
 }
 
@@ -123,7 +123,7 @@ impl Meter {
         }
         self.fragments.remove(&key);
         let pending = self.days.entry(day).or_default();
-        pending.project(&file.project).downloads += 1;
+        pending.release(&file.release).downloads += 1;
         pending.ips.insert(ip);
     }
 }
@@ -222,10 +222,10 @@ impl Traffic {
             let mut meter = self.meter.lock().map_err(|_| INTERNAL)?;
             for (day, batch) in days {
                 let target = meter.days.entry(day).or_default();
-                for (slug, totals) in batch.projects {
-                    let project = target.projects.entry(slug).or_default();
-                    project.bytes += totals.bytes;
-                    project.downloads += totals.downloads;
+                for (id, totals) in batch.releases {
+                    let release = target.releases.entry(id).or_default();
+                    release.bytes += totals.bytes;
+                    release.downloads += totals.downloads;
                 }
                 target.ips.extend(batch.ips);
             }
@@ -267,16 +267,19 @@ fn persist(db: &rusqlite::Connection, days: &BTreeMap<i64, Pending>) -> Result<(
     let mut daily = db.prepare(
         "INSERT INTO daily_ips(day,digest) VALUES (?,?) ON CONFLICT(day,digest) DO NOTHING",
     )?;
+    // Streams may outlive their project. Resolve the original release at flush time
+    // so reusing a slug cannot attribute old downloads to a new project.
     let mut by_project = db.prepare(
-        "INSERT INTO project_days(project,day,downloads,traffic) VALUES(?,?,?,?)
+        "INSERT INTO project_days(project,day,downloads,traffic)
+         SELECT project,?2,?3,?4 FROM releases WHERE id=?1
          ON CONFLICT(project,day) DO UPDATE SET downloads=downloads+excluded.downloads,
              traffic=traffic+excluded.traffic",
     )?;
     for (&day, batch) in days {
         let mut downloads = 0;
         let mut bytes = 0;
-        for (slug, totals) in &batch.projects {
-            by_project.execute(params![slug.as_ref(), day, totals.downloads, totals.bytes])?;
+        for (id, totals) in &batch.releases {
+            by_project.execute(params![id.as_ref(), day, totals.downloads, totals.bytes])?;
             downloads += totals.downloads;
             bytes += totals.bytes;
         }
@@ -360,8 +363,7 @@ fn range(header: &str, len: u64) -> Selection {
 
 #[derive(Clone)]
 pub struct FileInfo {
-    pub project: Arc<str>,
-    pub release: String,
+    pub release: Arc<str>,
     pub id: String,
     pub len: u64,
     pub digest: String,
@@ -420,7 +422,7 @@ pub async fn send(
     head: bool,
     disconnect: crate::app::Disconnect,
 ) -> Result<Response> {
-    let dir = site.store.root.join("releases").join(&info.release);
+    let dir = site.store.root.join("releases").join(info.release.as_ref());
     if !dir.symlink_metadata()?.is_dir() {
         return Err(INTERNAL);
     }
@@ -505,7 +507,7 @@ pub async fn send(
             remaining -= n as u64;
             if let Ok(mut meter) = site.traffic.meter.lock() {
                 let day = reporting_day(now());
-                meter.days.entry(day).or_default().project(&info.project).bytes += n as i64;
+                meter.days.entry(day).or_default().release(&info.release).bytes += n as i64;
                 if remaining == 0 {
                     meter.complete(day, ip, &info, start, count);
                 }
@@ -529,15 +531,14 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("schema.sql")).unwrap();
         db.execute(
-            "INSERT INTO projects(slug,name,description,updated) VALUES('demo','Demo','',0)",
+            "INSERT INTO projects(slug,name,updated) VALUES('demo','Demo',0)",
             [],
         )
         .unwrap();
         let file = FileInfo {
-            project: "demo".into(),
             id: "file".into(),
             len: 12,
-            release: String::new(),
+            release: "x".into(),
             digest: String::new(),
             name: String::new(),
         };
@@ -607,6 +608,47 @@ mod tests {
     }
 
     #[test]
+    fn late_download_after_project_deletion_only_counts_site_wide() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+            INSERT INTO projects(slug,name,updated) VALUES('demo','Recreated',0);
+            INSERT INTO releases(id,project,version,owner,manifest,status,created,updated,channel)
+            VALUES('new','demo','1','admin','','published',0,0,'stable');",
+        )
+        .unwrap();
+        let day = reporting_day(now());
+        let mut pending = Pending::default();
+        for (id, bytes) in [("old", 100), ("new", 20)] {
+            pending.releases.insert(
+                id.into(),
+                Totals {
+                    bytes,
+                    downloads: 1,
+                },
+            );
+        }
+        persist(&db, &BTreeMap::from([(day, pending)])).unwrap();
+        let totals = db
+            .query_row(
+                "SELECT p.downloads,p.traffic,d.downloads,d.traffic FROM project_days p
+             JOIN download_days d ON d.day=p.day WHERE project='demo'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(totals, (1, 20, 2, 120));
+    }
+
+    #[test]
     fn single_ranges() {
         use Selection::*;
         assert_eq!(range("bytes=-2", 6), Partial(4, 2));
@@ -655,8 +697,7 @@ mod tests {
 fn fragment_capacity_evicts_lru_locally_then_globally() {
     let mut meter = Meter::default();
     let mut file = FileInfo {
-        project: "x".into(),
-        release: String::new(),
+        release: "x".into(),
         id: String::new(),
         len: 10,
         digest: String::new(),
@@ -690,5 +731,5 @@ fn fragment_capacity_evicts_lru_locally_then_globally() {
     assert_eq!(meter.fragments.len(), 4096);
     assert!(!meter.fragments.contains_key(&oldest));
     meter.complete(1, [192, 0, 2, 1].into(), &file, 1, 9);
-    assert_eq!(meter.days[&1].projects["x"].downloads, 1);
+    assert_eq!(meter.days[&1].releases["x"].downloads, 1);
 }

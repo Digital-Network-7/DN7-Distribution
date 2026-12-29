@@ -57,6 +57,8 @@ const button = (task, text, kind = '', id = '') =>
   `<button type="button" class="${kind}" data-task="${task}" data-id="${escapeHtml(id)}">${buttonIcons[task] ? icon(buttonIcons[task]) : kind.includes('breadcrumb') ? icon('back') : ''}${escapeHtml(text)}</button>`
 const field = (name, label, value = '', attrs = 'required') =>
   `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`
+const dropdown = (attrs, options) =>
+  `<span class="dropdown"><select ${attrs}>${options}</select>${icon('down')}</span>`
 const heading = (title, actions = '') =>
   `<div class="row page-heading"><h1>${escapeHtml(title)}</h1><div class="actions">${actions}</div></div>`
 const row = (left, right) =>
@@ -89,6 +91,9 @@ async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
     if (response.status === 401 && path !== '/login') login()
     if (response.status === 403 && path === '/account') throw Error('当前密码不正确')
     if (response.status===413 && path.endsWith('/storage')) throw Error('上限过低，无法在保留受保护版本和未完成批次的情况下满足此策略')
+    if (response.status === 409 && method === 'DELETE' && path.startsWith('/projects/')) {
+      throw Error('项目已变更，请刷新页面后重新确认。')
+    }
     if (response.status===409 && path.endsWith('/storage')) throw Error('项目状态已变化，请重新预览删除清单')
     if (response.status === 409 && path.endsWith('/discard')) throw Error('批次状态已变更，请刷新版本记录')
     if (response.status === 409 && path === '/releases') {
@@ -126,7 +131,10 @@ function form(node, fn) {
   }
 }
 function close() { dialog.close(); dialog.replaceChildren() }
-dialog.oncancel = e => { e.preventDefault(); close() }
+dialog.oncancel = e => {
+  e.preventDefault()
+  if (!$('dialog [data-task=close]:disabled')) close()
+}
 function modal(title, html, label, fn, destructive = false) {
   close()
   dialog.innerHTML = `<h2 id="dialog-title">${escapeHtml(title)}</h2><form>${html}
@@ -214,6 +222,7 @@ async function show(tab, slug, replace = false) {
     settings(data[0], !!slug, data[1])
   } else {
     projects = data[0]
+    if (lastProject && !projects.some(p => p.slug === lastProject)) lastProject = undefined
     if (tab === 'keys') slug ||= lastProject
     selected = projects.find(p => p.slug === slug)
     if (tab === 'projects') {
@@ -255,18 +264,18 @@ function projectList() {
   main.innerHTML = heading(titles.projects,button('new','新建项目','primary')) + `<section class="catalog">
     <div class="section-head"><h2>全部项目 <span class="count" aria-live="polite"></span></h2>
       <div class="filters">
-        <label class="search">${icon('search')}<input type="search" placeholder="搜索项目名称或目录" aria-label="搜索项目"></label>
-        <select aria-label="项目状态" id="filter-state">
-          <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option></select>
-        <div class="sort"><select aria-label="排序依据" id="order-by">
-          <option value="name">项目名称</option><option value="updated">更新时间</option><option value="downloads">下载次数</option>
-        </select><button type="button" id="direction"></button></div>
+        <label class="search">${icon('search')}<input type="search" placeholder="搜索描述或目录路径" aria-label="搜索项目"></label>
+        ${dropdown('aria-label="项目状态" id="filter-state"',`
+          <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option>`)}
+        <div class="sort">${dropdown('aria-label="排序依据" id="order-by"',`
+          <option value="name">描述</option><option value="updated">更新时间</option><option value="downloads">下载次数</option>`)}
+          <button type="button" id="direction"></button></div>
       </div></div>
-    <div class="project-line captions"><span>项目名称与目录</span><span>版本数</span><span>下载次数</span>
+    <div class="project-line captions"><span>描述与目录路径</span><span>版本数</span><span>下载次数</span>
       <span>更新时间</span><span>状态</span><span>操作</span></div>
     <div class="results"></div>
     <div class="pagination">
-      <div><label class="page-size"><select id="page-size" aria-label="每页项目数">${[5,10,20,50].map(n => `<option value="${n}">每页 ${n} 个</option>`).join('')}</select>${icon('down')}</label>
+      <div>${dropdown('id="page-size" aria-label="每页项目数"', [5,10,20,50].map(n => `<option value="${n}">每页 ${n} 个</option>`).join(''))}
         <span aria-live="polite"></span></div>
       <div class="pages" role="group" aria-label="项目分页"></div>
     </div></section>`
@@ -283,7 +292,7 @@ function projectList() {
   function render() {
     const q = state.query.trim().toLowerCase()
     const list = projects.filter(p => (state.status === 'all' || !!p.enabled === (state.status === 'enabled')) &&
-      (p.name+' /'+p.slug+'/ '+p.description).toLowerCase().includes(q))
+      (p.name+' /'+p.slug+'/').toLowerCase().includes(q))
     list.sort((a,b) => {
       const byName = collator.compare(a.name,b.name)
       const diff = state.order === 'name' ? byName : state.order === 'updated' ?
@@ -302,14 +311,14 @@ function projectList() {
     $('.catalog .captions').hidden = !list.length
     $('.results').innerHTML = pageItems.map(p => `<div class="project-line item">
       <div class="project-name">${tile('projects')}<div>${button('open',p.name,'title',p.slug)} ${quotaBadge(p)}
-        <p><code>/${escapeHtml(p.slug)}/</code>${p.description ? ' · '+escapeHtml(p.description) : ''}</p></div></div>
+        <p><code>/${escapeHtml(p.slug)}/</code></p></div></div>
       <span class="versions">${p.versions}</span><span class="total-downloads">${p.downloads.toLocaleString('zh-CN')}</span>
       <time title="${date(p.last_update)}">${new Date(p.last_update*1000).toLocaleDateString('zh-CN')}</time>
       ${badge(p.enabled ? 'enabled' : 'disabled')}
       <div class="actions">${button('keyPage','管理 Key','',p.slug)}${button('open','查看项目','',p.slug)}</div>
     </div>`).join('') || empty(projects.length ? '没有匹配的项目' : '暂无项目，创建项目后即可上传文件。')
     $('.pagination').hidden = !list.length
-    $('.pagination span').textContent = `${start+1}–${start+pageItems.length} / ${list.length}`
+    $('.pagination [aria-live]').textContent = `${start+1}–${start+pageItems.length} / ${list.length}`
     const pageButton = (n,text,label) => `<button type="button" data-page="${n}" aria-label="${label}"
       ${n===state.page ? 'aria-current="page"' : ''} ${n<1 || n>pages ? 'disabled' : ''}>${text}</button>`
     const first = Math.max(1,Math.min(state.page-2,pages-4))
@@ -338,8 +347,9 @@ function projectList() {
 
 const channelNames = {stable:'正式版',preview:'预览版',none:'未分类'}
 function channelSelect(value='') {
-  return `<label>版本分类<select name="channel">${value ? '' : '<option value="">按版本号自动判断</option>'}
-    ${Object.entries(channelNames).map(([k,v]) => `<option value="${k}" ${value===k?'selected':''}>${v} · ${k}</option>`).join('')}</select></label>`
+  const options = Object.entries(channelNames).map(([k,v]) =>
+    `<option value="${k}" ${value===k?'selected':''}>${v} · ${k}</option>`).join('')
+  return `<label>版本分类${dropdown('name="channel"', (value ? '' : '<option value="">按版本号自动判断</option>') + options)}</label>`
 }
 function pointerCards(p,info) {
   return '<div class="pointer-grid">'+['latest','preview'].map(name=>{
@@ -361,8 +371,7 @@ function projectPage(releases,pointers) {
     heading(p.name, button('edit','编辑项目') + button('keyPage','管理 Key','',p.slug) +
       (p.enabled ? button('upload','手动发布','primary') : '')) +
     `<div class="project-meta">${badge(p.enabled ? 'enabled' : 'disabled')}
-      ${p.enabled ? outside('/'+p.slug+'/', '/'+p.slug+'/') : `<code>/${p.slug}/</code>`}
-      <p>${escapeHtml(p.description)}</p></div>
+      ${p.enabled ? outside('/'+p.slug+'/', '/'+p.slug+'/') : `<code>/${p.slug}/</code>`}</div>
     ${pointerCards(p,pointers)}
     <section class="row storage"><div><h2>项目存储 ${quotaBadge(p)}</h2><p>${size(p.used_bytes)} / ${p.limit_bytes?size(p.limit_bytes):'不限'} · ${p.policy==='auto'?'自动删除旧版本':'超限拒绝'}</p></div>
       ${p.limit_bytes?`<progress value="${p.used_bytes}" max="${p.limit_bytes}" aria-label="项目存储占用"></progress>`:''}
@@ -377,7 +386,7 @@ function projectPage(releases,pointers) {
 }
 function editProject(p) {
   modal(p ? '编辑项目' : '新建项目', (p ? '' : field('slug','目录路径','','required maxlength=64 placeholder="例如 my-app" pattern="[a-z0-9][a-z0-9\\-]*" title="小写字母、数字和短横线，不能以短横线开头或结尾"')) +
-    field('description','项目描述',p?.description,'placeholder="选填"') + field('name','项目名称',p?.name) +
+    field('name','描述',p?.name) +
     (p ? `<label><input name="enabled" type="checkbox" ${p.enabled ? 'checked' : ''}> 启用项目</label><p>停用后隐藏目录和下载链接，暂停发布。</p>` : ''),
     p ? '保存项目' : '创建项目', async data => {
       if (p) await api('/projects/' + p.slug, { ...data, enabled: !!data.enabled },'PUT')
@@ -385,6 +394,29 @@ function editProject(p) {
       close()
       await show(current === 'keys' ? 'keys' : 'projects',p?.slug || data.slug)
     })
+  if (p) $('dialog .actions').insertAdjacentHTML('afterbegin',button('deleteProject','删除项目','danger',p.slug))
+}
+function deleteProject(p) {
+  modal('确认删除项目', `<p class="target">${scope(p)}</p>
+    <p class="danger">将永久删除此项目的所有版本、文件、待发布批次、版本指针、API Key 和项目下载统计。下载链接将立即失效。此操作不可恢复。</p>` +
+    field('confirm',`请输入目录路径 <code>${escapeHtml(p.slug)}</code> 确认`,'','required autocomplete="off" autocapitalize="none" spellcheck="false"'),
+    '确认删除', async ({confirm}) => {
+      if (confirm !== p.slug || selected !== p) throw Error('目录路径与当前项目不匹配')
+      cancel.disabled = input.readOnly = true
+      try {
+        await api('/projects/'+encodeURIComponent(p.slug),{confirm, created_id:p.created_id},'DELETE')
+      } finally { cancel.disabled = input.readOnly = false }
+      if (selected !== p) return
+      close()
+      selected = lastProject = keys = undefined
+      await show('projects',undefined,true)
+      notify('项目已删除')
+    }, true)
+  const input = $('dialog [name=confirm]')
+  const cancel = $('dialog [data-task=close]')
+  const submit = $('dialog [type=submit]')
+  submit.disabled = true
+  input.oninput = () => { submit.disabled = input.value !== p.slug }
 }
 async function upload() {
   const project = selected.slug
@@ -433,7 +465,7 @@ function keyPage() {
   main.insertAdjacentHTML('beforeend', `<div class="key-layout">
     <section class="picker" aria-labelledby="pick-title">
       <div class="picker-title"><h2 id="pick-title">选择项目</h2><span class="count">${projects.length}</span></div>
-      <label class="search">${icon('search')}<input type="search" placeholder="搜索项目名称或目录" aria-label="搜索项目"></label>
+      <label class="search">${icon('search')}<input type="search" placeholder="搜索描述或目录路径" aria-label="搜索项目"></label>
       <div id="project-list">${projects.map(x => `<button data-task="selectProject" data-id="${x.slug}"
         aria-pressed="${x === selected}">${icon('projects')}<span>${scope(x)}${x.enabled ? '' : '<small>已停用</small>'}</span>
         ${icon('check')}</button>`).join('')}
@@ -734,7 +766,7 @@ async function action(task,id) {
       modal('项目存储',`<p>已占用 ${size(p.used_bytes)}，包含未完成批次声明的大小。</p>
         <label>存储上限（0 为不限）<span class="limit-field"><input name="limit" type="number" required min="0" step="any"
         value="${p.limit_bytes/1048576}"><span>MiB</span></span></label>
-        <label>超限策略<select name="policy"><option value="reject">超限拒绝</option><option value="auto" ${p.policy==='auto'?'selected':''}>自动删除旧版本</option></select></label>
+        <label>超限策略${dropdown('name="policy"',`<option value="reject">超限拒绝</option><option value="auto" ${p.policy==='auto'?'selected':''}>自动删除旧版本</option>`)}</label>
         <p>自动删除会保护指针目标、手动锁定和保留的版本，以及最近发布的一个版本。</p>`,
         '预览变更',async ({limit,policy})=>{
           const data={limit_bytes:Math.ceil(Number(limit)*1048576),policy}
@@ -758,8 +790,8 @@ async function action(task,id) {
       const url='/projects/'+p.slug+'/pointers'
       const {choices,locked}=(await api(url))[id]
       if(p!==selected) return
-      modal('设置 '+id,`<label>指向版本<select name="version"><option value="">自动选择</option>
-        ${choices.map(v=>`<option ${v===locked?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select></label>
+      const options = choices.map(v=>`<option ${v===locked?'selected':''}>${escapeHtml(v)}</option>`).join('')
+      modal('设置 '+id,`<label>指向版本${dropdown('name="version"', '<option value="">自动选择</option>'+options)}</label>
         <p>${id==='latest'?'仅正式版可选。':'可选正式版和预览版，实际生效版本不会低于 latest。'}仅列出符合 SemVer 的版本。</p>`,
         '保存指针',async ({version})=>{
           await api(url+'/'+id,{version:version||null},'PUT')
@@ -770,6 +802,9 @@ async function action(task,id) {
     }
     case 'reloadOverview': return show('overview', undefined, true)
     case 'edit': return editProject(selected)
+    case 'deleteProject':
+      if (selected?.slug === id) deleteProject(selected)
+      return
     case 'open': case 'back': return show('projects', id)
     case 'site': return show('settings')
     case 'account': return show('settings','account')

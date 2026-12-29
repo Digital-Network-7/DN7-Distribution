@@ -483,6 +483,17 @@ pub struct BatchLocks(
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 );
 impl BatchLocks {
+    // After a release row is deleted, only operations that already held
+    // this lock could still create or move its directory.
+    pub fn active(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| INTERNAL)?
+            .get(id)
+            .is_some_and(|lock| lock.strong_count() > 0))
+    }
+
     async fn acquire(&self, id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         use std::sync::{Arc, Weak};
         let lock = {

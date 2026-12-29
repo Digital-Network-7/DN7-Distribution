@@ -228,12 +228,22 @@ pub fn reclaim(site: &Site) -> Result<()> {
     }
     let _guard = Store::maintenance_lock(&site.store.root)?;
     let mut changed = false;
-    for id in &snapshot.purge {
+    for (id, cleanup_event) in &snapshot.purge {
+        if site.batches.active(id)? {
+            continue;
+        }
         if let Err(err) = crate::ops::remove_batch_files(&site.store.root, id) {
             eprintln!("cannot reclaim release {id}: {}. Will retry.", err.1);
             continue;
         }
         if let Err(err) = site.db(|db| {
+            if let Some(event_id) = cleanup_event {
+                db.execute(
+                    "DELETE FROM events WHERE id=? AND action='project_purge' AND subject=?",
+                    params![event_id, id],
+                )?;
+                return Ok(());
+            }
             db.execute("UPDATE files SET ready=0 WHERE release=?", [id])?;
             db.execute(
                 "UPDATE releases SET purge=0 WHERE id=? AND status='removed'",
