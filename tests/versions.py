@@ -60,7 +60,7 @@ def scenario(d):
         target('latest','v1.0.0')
         target('preview','v2.0.0-rc.10')
         target('latest','v1.0.0','beta.zip')
-        target('latest','v1.0.0','manifest.json.sig','HEAD')
+        target('latest','v1.0.0','manifest.json','HEAD')
         target('preview','v2.0.0-rc.10','linux/x86%2064/%E5%8C%85%23.zip?a=1&b=2')
         target('preview','v2.0.0-rc.10','dir/')
         s.call('/demo/latest/%2e%2e/secret',expect=404)
@@ -120,10 +120,10 @@ def scenario(d):
                 return db.execute("SELECT actor,subject FROM events WHERE action='channel_changed' AND actor=?",
                                   (grant['id'],)).fetchall()
         original=s.call('/promote/v1.0.0/manifest.json')
-        assert original['channel']=='preview'
+        assert s.call(ADMIN+release['id'])['channel']=='preview'
         assert change('v1.0.0','stable',editor)==dict(ok=True,version='v1.0.0',channel='stable',
                                                     changed=True,latest='v1.0.0',preview='v1.0.0')
-        assert s.call('/promote/v1.0.0/manifest.json')==dict(original,channel='stable')
+        assert s.call('/promote/v1.0.0/manifest.json')==original
         assert s.call('/promote/v1.0.0/beta.zip')==b'abc'
         assert s.call(ADMIN+release['id'])['channel']=='stable'
         snapshots=[s.call('/promote/'+name+'.json') for name in ('latest','preview')]
@@ -136,7 +136,7 @@ def scenario(d):
         s.call('/promote/latest/',expect=404)
         s.call('/promote/preview/',expect=404)
         assert change('v0.9.0','stable',editor)['latest']=='v0.9.0'
-        assert s.call('/demo/v1.0.0/manifest.json')['channel']=='stable'
+        assert s.call(ADMIN+stable['id'])['channel']=='stable'
         assert change('v1.0.0','preview',editor)['latest']=='v0.9.0'
         s.call('/admin/api/projects/promote/pointers/latest',{'version':'v0.9.0'},'PUT')
         assert change('v1.0.0','stable',editor)['latest']=='v0.9.0'

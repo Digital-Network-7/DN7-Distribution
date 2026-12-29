@@ -1,14 +1,14 @@
-//! Ed25519 over exact UTF-8 JSON bytes. Only the public key and signatures enter SQLite.
-use crate::store::*;
+//! Each artifact carries an Ed25519 signature over its 32 raw SHA-256 bytes.
+//! Only the migration path reads the old signed JSON documents.
+use crate::{
+    releases::{expected, verify_dir},
+    store::*,
+};
+use base64ct::{Base64, Encoding};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, io::Write, path::Path};
 use zeroize::Zeroizing;
 
 const KEY: &str = "signing.key";
@@ -16,66 +16,27 @@ pub(crate) const INVALID: Error = Error(
     axum::http::StatusCode::CONFLICT,
     "signature or metadata verification failed",
 );
-const CLOCK: Error = Error(
-    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-    "clock behind pointer sequence",
-);
-const TTL: i64 = 86400;
 
-fn millis() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| CLOCK)?
-        .as_millis() as i64)
-}
-fn highest(db: &Connection) -> Result<i64> {
-    Ok(
-        db.query_row("SELECT coalesce(max(sequence),0) FROM pointers", [], |r| {
-            r.get(0)
-        })?,
-    )
-}
-fn clock_behind(time: i64, previous: i64) -> bool {
-    previous.saturating_sub(time) > 1000
+pub(crate) fn valid_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-fn next_sequence(time: i64, previous: i64) -> Result<i64> {
-    if clock_behind(time, previous) {
-        return Err(CLOCK);
-    }
-    Ok(time.max(previous.checked_add(1).ok_or(CLOCK)?))
-}
-
-#[test]
-fn same_millisecond_and_clock_tolerance() {
-    let t = 1_800_000_000_000;
-    assert_eq!(next_sequence(t, t - 10).unwrap(), t);
-    assert_eq!(next_sequence(t, t).unwrap(), t + 1);
-    assert_eq!(next_sequence(t, t + 999).unwrap(), t + 1000);
-    assert_eq!(next_sequence(t, t + 1000).unwrap(), t + 1001);
-    assert_eq!(next_sequence(t, t + 1001).unwrap_err().0, CLOCK.0);
-}
-
-pub fn clock_alert(db: &Connection) -> Result<bool> {
-    Ok(clock_behind(millis()?, highest(db)?))
-}
-fn checked_time(db: &Connection) -> Result<i64> {
-    let time = millis()?;
-    if clock_behind(time, highest(db)?) {
-        eprintln!("ALERT: system clock behind recorded pointer sequence, signing suspended");
-        return Err(CLOCK);
-    }
-    Ok(time)
-}
-
-fn decode(hex: &str) -> Result<Vec<u8>> {
-    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
+fn decode<const N: usize>(s: &str) -> Result<[u8; N]> {
+    if s.len() != N * 2
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
         return Err(INVALID);
     }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| INVALID))
-        .collect()
+    let mut bytes = [0; N];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(bytes)
 }
 fn read_seed(root: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let path = root.join(KEY);
@@ -107,75 +68,38 @@ fn write_seed(root: &Path, bytes: &[u8]) -> Result<()> {
     crate::releases::sync_dir(root)
 }
 
-pub(crate) struct Signer {
-    key: Ed25519KeyPair,
-    id: String,
-}
 fn public(key: &[u8]) -> Value {
     json!({"format":1,"algorithm":"Ed25519","key_id":sha(key),"public_key":hex(key)})
 }
-pub fn public_key(db: &Connection) -> Result<Value> {
-    let bytes: Vec<u8> = db.query_row("SELECT public_key FROM signing", [], |r| r.get(0))?;
-    Ok(public(&bytes))
+pub fn public_bytes(db: &Connection) -> Result<Vec<u8>> {
+    Ok(
+        db.query_row("SELECT public_key FROM signing WHERE id=1", [], |r| {
+            r.get(0)
+        })?,
+    )
 }
-impl Signer {
-    fn open(root: &Path, db: &Connection) -> Result<Self> {
-        let key = Ed25519KeyPair::from_seed_unchecked(&read_seed(root)?).map_err(|_| INVALID)?;
-        let id = sha(key.public_key().as_ref());
-        if id != public_key(db)?["key_id"] {
-            return Err(INVALID);
-        }
-        Ok(Self { key, id })
-    }
-    pub(crate) fn sign(&self, mut record: Value) -> (String, String) {
-        record["format"] = json!(1);
-        record["key_id"] = json!(self.id);
-        record["algorithm"] = json!("Ed25519");
-        let body = record.to_string();
-        let signature = hex(self.key.sign(body.as_bytes()).as_ref());
-        (
-            body,
-            json!({"format":1,"key_id":self.id,"algorithm":"Ed25519","signature":signature})
-                .to_string(),
-        )
-    }
+pub fn public_key(db: &Connection) -> Result<Value> {
+    Ok(public(&public_bytes(db)?))
 }
 
-fn text(v: &Value) -> Result<&str> {
-    v.as_str().ok_or(INVALID)
-}
-fn parse(v: &str) -> Result<Value> {
-    serde_json::from_str(v).map_err(|_| INVALID)
-}
-pub(crate) fn verify(trusted: &Value, body: &str, sig: &str, kind: &str) -> Result<Value> {
-    let envelope = parse(sig)?;
-    if trusted["format"] != 1 {
+pub fn verify_file_signature(trusted: &Value, digest: &str, signature: &str) -> Result<()> {
+    let [key] = trusted["keys"].as_array().ok_or(INVALID)?.as_slice() else {
         return Err(INVALID);
-    }
-    let mut matches = trusted["keys"]
-        .as_array()
-        .ok_or(INVALID)?
-        .iter()
-        .filter(|k| k["key_id"] == envelope["key_id"]);
-    let key = matches.next().ok_or(INVALID)?;
-    if matches.next().is_some() {
-        return Err(INVALID);
-    }
-    let raw = decode(text(&key["public_key"])?)?;
-    let bytes = decode(text(&envelope["signature"])?)?;
-    UnparsedPublicKey::new(&ED25519, &raw)
-        .verify(body.as_bytes(), &bytes)
-        .map_err(|_| INVALID)?;
-    let record = parse(body)?;
-    let id = sha(&raw);
-    if record["type"] != kind
-        || [key, &envelope, &record]
-            .iter()
-            .any(|x| x["format"] != 1 || x["key_id"] != id || x["algorithm"] != "Ed25519")
+    };
+    let raw = decode::<32>(key["public_key"].as_str().ok_or(INVALID)?)?;
+    if trusted["format"] != 1
+        || key["format"] != 1
+        || key["algorithm"] != "Ed25519"
+        || key["key_id"] != sha(raw)
+        || signature.len() != 88
     {
         return Err(INVALID);
     }
-    Ok(record)
+    let mut buf = [0; 64];
+    let sig = Base64::decode(signature, &mut buf).map_err(|_| INVALID)?;
+    UnparsedPublicKey::new(&ED25519, raw)
+        .verify(&decode::<32>(digest)?, sig)
+        .map_err(|_| INVALID)
 }
 
 pub fn reserved(path: &str) -> bool {
@@ -199,178 +123,150 @@ pub fn initialize(db: &Connection, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn manifest(db: &Connection, id: &str) -> Result<Value> {
-    let mut record = rows(
-        db,
-        "SELECT project,version,channel,updated published_at FROM releases
-        WHERE id=? AND status='published'",
-        [id],
-    )?
-    .pop()
-    .ok_or(MISSING)?;
-    record["type"] = json!("manifest");
-    record["files"] = rows(
-        db,
-        "SELECT path,bytes,sha256,os,arch FROM files WHERE release=? ORDER BY path",
-        [id],
-    )?
-    .into();
-    Ok(record)
+pub struct Signer(Ed25519KeyPair);
+pub struct SignedFile {
+    id: String,
+    size: u64,
+    digest: String,
+    signature: [u8; 64],
 }
-fn sign_manifest(db: &Connection, key: &Signer, id: &str) -> Result<()> {
-    let (doc, sig) = key.sign(manifest(db, id)?);
-    db.execute("DELETE FROM manifest_filters WHERE release=?", [id])?;
-    db.execute(
-        "INSERT INTO manifests VALUES(?,?,?,?) ON CONFLICT(release) DO UPDATE SET
-       document=excluded.document,signature=excluded.signature,digest=excluded.digest",
-        params![id, doc, sig, sha(doc.as_bytes())],
+
+impl Signer {
+    pub fn open(root: &Path, public: &[u8]) -> Result<Self> {
+        let key = Ed25519KeyPair::from_seed_unchecked(&read_seed(root)?).map_err(|_| INVALID)?;
+        if key.public_key().as_ref() != public {
+            return Err(INVALID);
+        }
+        Ok(Self(key))
+    }
+
+    // Only called with files that have passed verify_dir. Signing can take
+    // place outside the write lock even on releases with thousands of files.
+    pub fn sign_files(&self, files: Vec<(String, u64, String)>) -> Result<Vec<SignedFile>> {
+        files
+            .into_iter()
+            .map(|(id, size, digest)| {
+                let hash = decode::<32>(&digest)?;
+                let signature = self
+                    .0
+                    .sign(&hash)
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| INVALID)?;
+                Ok(SignedFile {
+                    id,
+                    size,
+                    digest,
+                    signature,
+                })
+            })
+            .collect()
+    }
+}
+
+pub fn save(db: &Connection, release: &str, files: &[SignedFile]) -> Result<()> {
+    let mut update = db.prepare(
+        "UPDATE files SET signature=? WHERE id=? AND release=? AND bytes=? AND sha256=? AND ready=1",
     )?;
-    Ok(())
-}
-
-pub fn upgrade(db: &Connection, server: &crate::config::Server, version: i64) -> Result<()> {
-    checked_time(db)?;
-    let key = Signer::open(&server.data_dir, db)?;
-    // v2 already contains signed manifests and can have explicit overrides, including nulls.
-    if version == 1 {
-        let mut update = db.prepare("UPDATE files SET os=?,arch=? WHERE id=?")?;
-        // Iterate immutable primary keys, including incomplete batches. The old
-        // request digest remains valid because omitted fields are not serialized.
-        let mut q = db.prepare("SELECT id,path FROM files ORDER BY id")?;
-        let mut cursor = q.query([])?;
-        while let Some(f) = cursor.next()? {
-            let path: String = f.get(1)?;
-            let (os, arch) = crate::platform::infer(&path);
-            update.execute(params![os, arch, f.get::<_, String>(0)?])?;
-        }
-        for r in rows(db, "SELECT id FROM releases WHERE status='published'", [])? {
-            sign_manifest(db, &key, text(&r["id"])?)?;
-        }
-    }
-    sign_pointers(
-        db,
-        &key,
-        None,
-        server.public_origin.as_deref().unwrap_or_default(),
-    )
-}
-
-fn sign_pointers(db: &Connection, key: &Signer, project: Option<&str>, origin: &str) -> Result<()> {
-    let time = checked_time(db)?;
-    let expires = time / 1000 + TTL;
-    let list=rows(db,"SELECT p.project,p.name,p.target version,p.sequence,m.digest manifest_sha256
-        FROM pointers p LEFT JOIN releases r ON r.project=p.project AND r.version=p.target AND r.status='published'
-        LEFT JOIN manifests m ON m.release=r.id WHERE (?1 IS NULL OR p.project=?1)",[project])?;
-    let mut projects = std::collections::BTreeSet::new();
-    for mut item in list {
-        if !item["version"].is_null() && item["manifest_sha256"].is_null() {
-            return Err(INVALID);
-        }
-        let old = item["sequence"].as_i64().ok_or(INTERNAL)?;
-        let sequence = next_sequence(time, old)?;
-        item["sequence"] = json!(sequence);
-        item["expires"] = json!(expires);
-        item["type"] = json!("pointer");
-        let project = text(&item["project"])?;
-        projects.insert(project.to_owned());
-        let name = text(&item["name"])?;
-        let (doc, sig) = key.sign(item.clone());
-        db.execute("UPDATE pointers SET sequence=?,expires=?,document=?,signature=? WHERE project=? AND name=?",
-            params![sequence,expires,doc,sig,project,name])?;
-    }
-    for project in projects {
-        crate::filters::rebuild(db, key, &project, origin)?;
-    }
-    Ok(())
-}
-
-pub fn sign(
-    db: &Connection,
-    server: &crate::config::Server,
-    project: &str,
-    release: Option<&str>,
-) -> Result<()> {
-    checked_time(db)?;
-    let signer = Signer::open(&server.data_dir, db)?;
-    if let Some(id) = release {
-        sign_manifest(db, &signer, id)?;
-    }
-    sign_pointers(
-        db,
-        &signer,
-        Some(project),
-        server.public_origin.as_deref().unwrap_or_default(),
-    )
-}
-
-pub fn renew(site: &Site) -> Result<()> {
-    if !site.read(|db| {
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pointers WHERE expires<=?)",
-            [now() + TTL / 2],
-            |r| r.get::<_, bool>(0),
-        )?)
-    })? {
-        return Ok(());
-    }
-    site.catalog_change(|db| {
-        sign_pointers(
-            db,
-            &Signer::open(&site.store.root, db)?,
-            None,
-            site.server.public_origin.as_deref().unwrap_or_default(),
-        )
-    })
-}
-pub fn verify_mirror(
-    root: &Path,
-    pinned: &Path,
-    project: &str,
-    requested: &str,
-    minimum: i64,
-) -> Result<()> {
-    let key = parse(&fs::read_to_string(pinned)?)?;
-    let safe = |s: &str| !matches!(s, "" | "." | "..") && !s.contains(['/', '\\']);
-    if !safe(project) || !safe(requested) {
-        return Err(BAD);
-    }
-    let project_dir = root.join(project);
-    let mut expected = None;
-    let version = if matches!(requested, "latest" | "preview") {
-        let doc = fs::read_to_string(project_dir.join(format!("{requested}.json")))?;
-        let sig = fs::read_to_string(project_dir.join(format!("{requested}.json.sig")))?;
-        let pointer = verify(&key, &doc, &sig, "pointer")?;
-        if pointer["project"] != project
-            || pointer["name"] != requested
-            || pointer["expires"].as_i64().ok_or(INVALID)? <= now()
-            || pointer["sequence"].as_i64().ok_or(INVALID)? < minimum
+    for f in files {
+        if update.execute(params![
+            f.signature.as_slice(),
+            f.id,
+            release,
+            f.size as i64,
+            f.digest
+        ])? != 1
         {
-            return Err(INVALID);
+            return Err(CONFLICT);
         }
-        expected = Some(text(&pointer["manifest_sha256"])?.to_owned());
-        println!("sequence {}", pointer["sequence"]);
-        text(&pointer["version"])?.to_owned()
-    } else {
-        if minimum != 0 {
-            return Err(BAD);
-        }
-        requested.to_owned()
-    };
-    if !safe(&version) {
-        return Err(BAD);
     }
-    let dir = project_dir.join(&version);
-    let doc = fs::read_to_string(dir.join("manifest.json"))?;
-    let sig = fs::read_to_string(dir.join("manifest.json.sig"))?;
-    let release = verify(&key, &doc, &sig, "manifest")?;
-    if release["project"] != project
-        || release["version"] != version
-        || expected.is_some_and(|d| d != sha(&doc))
+    Ok(())
+}
+
+// Compare the old signed data to the catalog, including explicit null platform
+// overrides. A v1 signature predates os/arch and covers neither field.
+fn check_manifest(db: &Connection, id: &str, public_key: &[u8], version: i64) -> Result<()> {
+    let (doc, envelope, digest): (String, String, String) = db.query_row(
+        "SELECT document,signature,digest FROM manifests WHERE release=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let sig: Value = serde_json::from_str(&envelope).map_err(|_| INVALID)?;
+    let key_id = sha(public_key);
+    if sig["key_id"] != key_id
+        || sig["format"] != 1
+        || sig["algorithm"] != "Ed25519"
+        || sha(&doc) != digest
     {
         return Err(INVALID);
     }
-    for f in release["files"].as_array().ok_or(INVALID)? {
-        crate::verify_platform::verify_file(&dir, f)?;
+    let signature = decode::<64>(sig["signature"].as_str().ok_or(INVALID)?)?;
+    UnparsedPublicKey::new(&ED25519, public_key)
+        .verify(doc.as_bytes(), &signature)
+        .map_err(|_| INVALID)?;
+    let mut record = rows(
+        db,
+        "SELECT project,version,channel,updated published_at FROM releases WHERE id=?",
+        [id],
+    )?
+    .pop()
+    .ok_or(INVALID)?;
+    record["type"] = json!("manifest");
+    record["algorithm"] = json!("Ed25519");
+    record["format"] = json!(1);
+    record["key_id"] = json!(key_id);
+    let query = if version == 1 {
+        "SELECT path,bytes,sha256 FROM files WHERE release=? ORDER BY path"
+    } else {
+        "SELECT path,bytes,sha256,os,arch FROM files WHERE release=? ORDER BY path"
+    };
+    record["files"] = rows(db, query, [id])?.into();
+    if serde_json::from_str::<Value>(&doc).map_err(|_| INVALID)? != record {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+/// Offline migration. The caller holds the site lock and a single transaction.
+pub fn upgrade(db: &Connection, root: &Path, version: i64) -> Result<()> {
+    let public_key = public_bytes(db)?;
+    let key = Signer::open(root, &public_key)?;
+    let ids = db
+        .prepare("SELECT id FROM releases WHERE status='published'")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in &ids {
+        check_manifest(db, id, &public_key, version)?;
+    }
+    if version == 1 {
+        let mut update = db.prepare("UPDATE files SET os=?,arch=? WHERE id=?")?;
+        let mut st = db.prepare("SELECT id,path FROM files ORDER BY id")?;
+        let mut cursor = st.query([])?;
+        while let Some(f) = cursor.next()? {
+            let (os, arch) = crate::platform::infer(&f.get::<_, String>(1)?);
+            update.execute(params![os, arch, f.get::<_, String>(0)?])?;
+        }
+    }
+    db.execute_batch(include_str!("v4.sql"))?;
+    let verifier = UnparsedPublicKey::new(&ED25519, &public_key);
+    for id in ids {
+        let files = expected(db, &id)?;
+        if !valid_digest(&id)
+            || files.iter().any(|(fid, _, _)| !valid_digest(fid))
+            || db.query_row("SELECT count(*) FROM files WHERE release=?", [&id], |r| {
+                r.get::<_, i64>(0)
+            })? != files.len() as i64
+        {
+            return Err(INVALID);
+        }
+        verify_dir(&root.join("releases").join(&id), &files)?;
+        let signed = key.sign_files(files)?;
+        for file in &signed {
+            verifier
+                .verify(&decode::<32>(&file.digest)?, &file.signature)
+                .map_err(|_| INVALID)?;
+        }
+        save(db, &id, &signed)?;
     }
     Ok(())
 }

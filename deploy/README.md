@@ -28,9 +28,11 @@
 
 ## 同步到下载站
 
-本仓库完成 Linux Release 发布后会调用[同步流程](../.github/workflows/sync-release.yml)。手动发布的 Release 也会触发同步。流程从 GitHub Release 下载 `x86_64` 和 `aarch64` 两个原件，校验大小和 SHA-256 后一起上传到 [dn7-distribution](https://dist.dn7.cn/dn7-distribution/)，再用固定公钥验证站点签名和清单。同步不触发服务器部署或清理。
+本仓库完成 Linux Release 发布后会调用[同步流程](../.github/workflows/sync-release.yml)。手动发布的 Release 也会触发同步。流程从 GitHub Release 下载 `x86_64` 和 `aarch64` 两个原件，校验大小和 SHA-256 后一起上传到 [dn7-distribution](https://dist.dn7.cn/dn7-distribution/)，再用固定公钥逐个验证文件签名，并核对文件信息。同步不触发服务器部署或清理。
 
 在仓库的 Actions secrets 中配置 `DN7_DISTRIBUTION_KEY`，仅授予该项目上传和发布权限。站点轮换签名密钥时需核对并更新流程中的 `DN7_PUBLIC_KEY`。单个版本重试可在 Actions 的「Sync GitHub Releases to dist.dn7.cn」选择「Run workflow」，填入已发布标签。向 main 推送[补传清单](../.github/distribution-backfill.txt)的变更时，会按文件顺序同步列出的版本。
+
+首次切换文件签名协议时，GitHub Release 可能已成功发布，站点仍在运行旧版本。此时新版 Action 会拒绝旧清单并提示升级。先核对正式 Release 并完成站点迁移，再用原标签重跑同步。使用相同的项目 Key 和原件时，可复用已发布批次。无需重建 Release 或下架原版本。
 
 ## 部署验收与旧版本清理
 
@@ -46,19 +48,21 @@
 
 ## 平台元数据升级
 
-升级到 v0.1.4 时，v1、v2 数据库都需要先备份，再用新版程序执行一次显式迁移。v0.1.1 及更早的站点须先完成下文的[项目字段变更](#项目字段变更)。已是 v3 时再次运行迁移不会重复改写元数据。
+数据库 v1、v2、v3 均需用新版程序显式执行 `migrate` 升至 v4。旧数据库不会在服务启动时自动升级。v0.1.1 及更早的站点须先处理[项目字段变更](#项目字段变更)。升级前安排停服窗口，迁移会读取每个已发布文件。
 
-1. 按[磁盘快照和在线清理](#磁盘快照和在线清理)备份数据、配置和签名密钥，并核实上一个 Release 版本。停止服务，确保没有写入。使用加密冷备时，对完整目录打包，密钥与归档分开保存。
-2. 先在隔离目录恢复一份副本，核对文件摘要、SQLite 完整性和外键。设置副本的 `data_dir`，保留原站点 `public_origin`。用新 Release 以服务用户运行以下命令，验证副本能升级且清单、指针、平台解析和原文件均可读取。容器内配置的 `/data` 必须指向副本。
-3. 验证通过后，对停服的原数据目录执行相同命令，再启动新服务。验收前保留原镜像。如果迁移失败，先核对结构版本和原数据再恢复旧服务。迁移已提交时，旧程序只可使用升级前的完整备份，切勿用旧程序直接打开 v3。
+1. 核对当前和目标 GitHub Release。暂停发布、停止服务并确保没有其他写入。按[磁盘快照和在线清理](#磁盘快照和在线清理)备份整个数据目录、配置和签名密钥。快照包含私钥，须加密并限制访问。加密冷备的解密密钥与归档分开保存。
+2. 将备份恢复到隔离目录，核对文件摘要、SQLite 完整性、外键和密钥权限。为副本准备独立配置并确认 `data_dir` 指向恢复目录。容器内 `/data` 也必须挂载副本。不要对运行中的站点执行迁移。
+3. 以服务用户在隔离环境执行下方命令。示例配置路径仅供隔离容器使用。在宿主机运行时，改用指向副本的配置文件路径。
+4. 迁移后检查 `PRAGMA user_version` 为 4、`PRAGMA integrity_check` 返回 `ok`、`PRAGMA foreign_key_check` 为空。隔离启动副本，核验公钥、历史文件内容及签名、发布时间、人工指定的平台、指针目标和锁定状态。用三个 JSON 入口检查平台选择及已安装摘要匹配时的 204 响应，确认可下载并验证原文件。
+5. 停止隔离实例，再将新服务切换到已验证的副本。保留停服时的原数据和原镜像直到验收完成。失败时保留现场，使用旧程序和配套的升级前数据恢复。切勿让旧程序打开 v4 数据库或覆盖切换后的新写入。
 
 ```sh
 dn7-distribution migrate --config /etc/dn7/site.toml
 ```
 
-迁移在一个事务内完成。v1 先增加 `files.os`、`files.arch`，按文件名推断平台并重签完整清单。v2 保留已有平台信息（包括手动指定或清空的值）、完整清单及其签名。两者都会为历史版本生成筛选清单和签名，更新平台查询结果并递增指针序号。原文件、发布时间和站点密钥保持不变。
+迁移核对旧清单签名、文件索引和磁盘文件，使用原密钥为已发布文件逐个补签。校验失败会回滚事务。修复数据或重新恢复备份后再重试。v1 按文件名推断平台，v2、v3 保留既有字段，包括手动指定或清空的值。待发布批次在正式发布时签名，原版本号和发布时间保持不变。
 
-切换前请把使用旧平台查询地址的客户端更新为 `latest.json`、`preview.json` 或指定版本的 `manifest.json`，签名请求使用与正文相同的查询参数。原有发布请求可按原参数重试。手动更改平台后，后台立即刷新签名和查询结果。平台校验命令和文件布局见[按平台解析版本](../API.md#按平台解析版本)。
+**同步更新客户端与发布工作流。** 旧客户端依赖的分离签名与指针序号已移除。请按[接入指南](../docs/DN7-Distribution-Integration.md)改为从 HTTPS 查询结果中逐文件验签。将 GitHub Action 固定到支持新协议的已审查提交，站点升级成功后再恢复发布。若自动同步已经对旧站执行，按[同步到下载站](#同步到下载站)重跑。
 
 ## 项目字段变更
 
@@ -111,11 +115,11 @@ docker run -d --name dn7-distribution --restart unless-stopped \
 
 ## 磁盘快照和在线清理
 
-首次初始化时，服务在空数据目录中创建 v3 数据库和签名私钥。
+首次初始化时，服务在空数据目录中创建 v4 数据库和签名私钥。
 
 将整个 `server.data_dir` 放在同一块磁盘、同一个快照范围内，包括 `distribution.sqlite3` 及其 WAL、`signing.key`、`uploads/`、`staging/` 和 `releases/`。用磁盘快照备份整套数据，**每次升级前先打快照**。不要单独复制运行中的 SQLite 主文件。
 
-**快照含有签名私钥。** 按私钥标准加密保管、限制读取权限，禁止放入公开目录或交给 CI。回滚磁盘会同时回退项目、凭据和指针记录，重新开放前核对密钥状态、指针目标和序号。
+**快照含有签名私钥。** 按私钥标准加密保管、限制读取权限，禁止放入公开目录或交给 CI。回滚磁盘会同时回退项目、凭据和指针记录，重新开放前核对密钥状态、指针目标和锁定版本。
 
 以服务用户执行在线清理。
 
@@ -134,17 +138,17 @@ dn7-distribution cleanup --config /etc/dn7/site.toml
 
 ## 签名和镜像校验
 
-数据目录的 `signing.key` 是站点唯一的 Ed25519 在线私钥，Unix 权限为 0600。严禁把私钥放入 CI 或镜像。通过可信渠道向下载方分发 `/.well-known/dn7-distribution.json` 的完整内容。
+数据目录的 `signing.key` 是站点唯一的 Ed25519 在线私钥，Unix 权限为 `0600`。严禁把私钥放入 CI 或镜像。通过可信渠道向下载方分发 `/.well-known/dn7-distribution.json` 的完整内容。
 
-- 镜像校验命令的 `--public-key` 接收公钥集文件路径，例如 `/trusted/site.json`。文件格式为 `{"format":1,"keys":[...]}`，必须恰有一把公钥匹配签名的 `key_id`。单个公钥对象无法通过校验。
-- GitHub Action 的 `public-key` 输入使用可信公钥集中的 `keys[0].public_key`，值为 64 位小写十六进制字符串。
+- 镜像校验命令的 `--public-key` 接收公钥集文件路径，例如 `/trusted/site.json`。文件格式为 `{"format":1,"keys":[...]}`。当前使用一把站点公钥。
+- GitHub Action 的 `public-key` 输入使用可信公钥集中的 `keys[0].public_key`，值为 64 个小写十六进制字符。省略时使用发布 API 返回的公钥。
+
+从可信 HTTPS 站点获取一个 200 JSON 响应，在镜像中保存该 JSON 和它列出的全部匹配文件。若返回 204，省略 `installed_sha256` 即可获取正文。按[镜像目录说明](../API.md#校验平台更新)选择对应的命令。
 
 ```sh
 dn7-distribution verify --public-key /trusted/site.json /mirror xxx latest
-dn7-distribution verify --public-key /trusted/site.json /mirror xxx preview --min-sequence 1730000000000
+dn7-distribution verify --public-key /trusted/site.json /mirror xxx preview --platform linux -
 dn7-distribution verify --public-key /trusted/site.json /mirror xxx v1.0.0
 ```
 
-镜像验证从镜像根目录读取项目下的指针、清单、`.json.sig` 和原始文件。固定版本可直接验证清单。验证指针时，请在命令成功后记录输出的序号，下一次传给 `--min-sequence`（示例数字仅作占位）。镜像客户端需要可信时钟和公钥。
-
-服务器时钟落后于已记录指针序号超过 1 秒时，服务暂停签名并报警。请校准服务器时间，不要手动修改序号。
+校验器核对实际文件长度、SHA-256，并使用可信公钥验证 JSON 中的 Base64 签名。签名仅覆盖对应 SHA-256 的 32 个原始字节。版本与文件的对应关系、平台筛选和指针选择由 HTTPS 保障传输。文件验签无法单独证明版本是最新的，客户端应另行比较版本。镜像无需另存分离签名或第二份清单，CLI 已移除 `--min-sequence`。

@@ -33,9 +33,9 @@
 }
 ```
 
-上例的内容为三个字节 `abc`，末尾无换行。版本号长度 1–128，限英文字母、数字和 `._+-`，首字符不能为点。每批 1–4096 个文件，单个最多 64 GiB，JSON 请求体上限 2 MiB。摘要使用 64 位小写十六进制。路径使用 UTF-8，以 `/` 分隔，整条不超过 1024 字节，每段最多 255 字节。拒绝空段、`.`、`..`、反斜杠、控制字符、重复路径和文件与目录重名。
+上例的内容为三个字节 `abc`，末尾无换行。版本号长度 1–128，限英文字母、数字和 `._+-`，首字符不能为点。每批 1–4096 个文件，单个最多 64 GiB，JSON 请求体上限 2 MiB。摘要使用 64 位小写十六进制。路径使用 UTF-8，以 `/` 分隔，整条不超过 1024 字节，每段最多 255 字节。拒绝空段、`.`、`..`、反斜杠、控制字符、重复路径和文件与目录重名。发行包根目录的 `manifest.json`、`manifest.sig` 和 `manifest.json.sig` 为保留名称，上传时避开这些名称。
 
-响应包含 `id`、`project`、`version`、`channel`、`status`、`created`、`updated` 和 `files`。时间为 Unix 秒。每个文件返回实际的 `os`、`arch`、文件 `id` 和 `ready`。`ready` 为 0 表示待传，1 表示已校验。ID 视作不透明字符串。批次经历 `pending`、`published`、`removed` 三种状态。公开目录仅展示启用项目中已提交的版本。
+响应包含 `id`、`project`、`version`、`channel`、`status`、`created`、`updated`、`signing_key` 和 `files`。时间为 Unix 秒。每个文件返回实际的 `os`、`arch`、文件 `id` 和 `ready`。`ready` 为 0 表示待传，1 表示已校验。ID 视作不透明字符串。批次经历 `pending`、`published`、`removed` 三种状态。公开目录仅展示启用项目中已提交的版本。
 
 ### 文件平台
 
@@ -48,13 +48,13 @@
 
 推断只看最后一段文件名，按完整标记匹配，忽略大小写。文件名可用别名，例如 `app-Win-x64.zip` 识别为 `windows` 和 `x86_64`，`app-darwin-arm64` 识别为 `macos` 和 `aarch64`。未识别或有冲突的字段留空。上例 `linux/app` 的目录名不参与推断。GitHub Action 的 `platforms` 接收以发布相对路径为键的 JSON 对象，例如 `{"linux/app":{"os":"linux","arch":"aarch64"}}`。
 
-管理员可对已发布文件调用 `PUT /admin/api/releases/{id}/files/{file}/platform`。两个路径参数分别为批次 ID 和文件 ID。请求体只接受 `os`、`arch`，规则同创建清单。例如 `{"os":"linux","arch":null}` 指定系统并清空架构，`{}` 重新推断两项。修改后重签相关元数据，保留制品和原发布时间，返回完整批次。
+管理员可对已发布文件调用 `PUT /admin/api/releases/{id}/files/{file}/platform`。两个路径参数分别为批次 ID 和文件 ID。请求体只接受 `os`、`arch`，规则同创建清单。例如 `{"os":"linux","arch":null}` 指定系统并清空架构，`{}` 重新推断两项。修改后刷新平台查询，保留文件内容、签名和原发布时间，返回完整批次。
 
 ## 发布和重试
 
 1. 保留清单和发起 Key，创建批次。相同项目、版本、发起者与清单返回原记录，文件顺序可变。重试时保持平台字段原样，省略、`null` 和显式值会生成不同的清单摘要。版本号已被其他内容或身份占用时返回 409。
 2. 遍历未就绪文件。对每个文件发送一次 PUT，正文为文件本身，建议使用 `application/octet-stream`。服务先校验身份和权限，再分配上传名额。全站最多同时上传 16 个文件，每把项目 Key 最多 4 个。名额已满返回 429，分块间隔超过 60 秒会超时。每个文件接收与校验限时 5 分钟加每 512 KiB 1 秒（向上取整），最多 6 小时，超时返回 408。传输中断后查询进度，再重传未完成的整份文件。已完成文件不会被覆盖。
-3. 向发布接口发送 `{}`。仅在所有文件校验并持久化后提交。首次响应丢失时可重试创建、查询或提交，读取已发布结果的 `url`。下载文件响应含 `ETag`、`X-Checksum-SHA256` 和 `Accept-Ranges: bytes`。
+3. 向发布接口发送 `{}`。服务校验并持久化文件后，为每个文件签名。签名和发布状态在同一事务中保存，签名失败不发布。首次响应丢失时可重试创建、查询或提交，读取已发布结果的 `url`。下载文件响应含 `ETag`、`X-Checksum-SHA256` 和 `Accept-Ranges: bytes`。
 4. 轮换 Key 时先处理未完成的批次。新 Key 无法接管旧批次。管理员可在项目版本记录中丢弃待发布批次。
 5. 原 Key 遇到待发布清单变化时，创建请求返回 409 和 `{"error":"pending_manifest_conflict","pending_id":"..."}`。确认旧任务已结束后，可向该 ID 的丢弃接口发送 `{}`，再创建新批次。若已发布或下架，丢弃返回 409。已丢弃的 ID 返回 404。
 
@@ -86,7 +86,7 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
   --data '{"channel":"stable"}'
 ```
 
-版本号按原文匹配，`v1.2.0` 和 `1.2.0` 是两个版本。请求体只接受 `channel`，可填 `stable`、`preview` 或 `none`。无需项目名、批次 ID 或文件。操作保留版本号、制品及发布时间，更改分类时自动重签清单和指针。签名失败会回滚。
+版本号按原文匹配，`v1.2.0` 和 `1.2.0` 是两个版本。请求体只接受 `channel`，可填 `stable`、`preview` 或 `none`。无需项目名、批次 ID 或文件。操作保留版本号、制品及发布时间，更改分类时自动重新计算指针和平台查询结果，文件签名保持不变。
 
 如果没有更高版本或手动锁定，成功响应示例如下。
 
@@ -94,62 +94,82 @@ curl --fail-with-body -X PUT 'https://downloads.example.org/api/v1/versions/v1.2
 {"ok":true,"version":"v1.2.0","channel":"stable","changed":true,"latest":"v1.2.0","preview":"v1.2.0"}
 ```
 
-`latest` 与 `preview` 返回按现有规则计算的目标，无目标或下架后等待补签时为 `null`。重复设置相同分类返回 `changed: false`，不会重复签名或写入操作记录。Key 无效返回 401，未授权返回 403，项目内无此版本返回 404，待发布或已下架返回 409，非法分类返回 422。
+`latest` 与 `preview` 返回按现有规则计算的目标，无目标时为 `null`。重复设置相同分类返回 `changed: false`，不会写入操作记录。Key 无效返回 401，未授权返回 403，项目内无此版本返回 404，待发布或已下架返回 409，非法分类返回 422。
 
 ## 固定地址
 
 `/<项目>/latest/` 与 `/<项目>/preview/` 及其下的文件、目录和清单路径都返回不缓存的 302。跳转只替换版本段，保留路径编码、末尾斜杠和查询参数。latest 选最高正式版，preview 选最高正式版或预览版。去掉可选前缀 v 按 SemVer 排序，构建元数据不影响优先级。未分类和无法解析的版本不参与。无目标返回 404。版本号不能为 `latest`、`preview`，也不能以 `latest.` 或 `preview.` 开头。以上判断忽略大小写。
 
-后台可手动锁定。preview 锁低于 latest 时临时使用 latest，锁本身保留。锁定目标下架或分类变得不适用后恢复自动选择。下架时若签名失败，目标发生变化的指针跳转、记录及签名暂时返回 404。后台续签成功后恢复提供。发布和修改分类仍要求签名成功。
+后台可手动锁定。preview 锁低于 latest 时临时使用 latest，锁本身保留。锁定目标下架或分类变得不适用后恢复自动选择。下架后重新计算目标。下架、调整分类和锁定指针均无需签名。
 
 ## 按平台解析版本
 
-直接查询下载站根路径下的指针或版本清单，无需项目 Key。分离签名在 `.json` 后加 `.sig`，保留相同的查询参数。旧版独立查询接口已移除。
+在站点根路径通过 HTTPS 发送 GET 或 HEAD，无需项目 Key。三个入口均按相同规则返回 `version` 和 `files`。静态镜像及客户端需切换到[文件签名协议](#签名元数据)。[接入指南](docs/DN7-Distribution-Integration.md)提供检查更新、下载与验签示例。
 
-| 查询正文 | 分离签名 | 选择范围 |
-| --- | --- | --- |
-| `/xxx/latest.json?os=linux&arch=aarch64` | `/xxx/latest.json.sig?os=linux&arch=aarch64` | 支持 Linux ARM64 的最高正式版 |
-| `/xxx/preview.json?os=linux` | `/xxx/preview.json.sig?os=linux` | 支持 Linux 的最高正式版或预览版 |
-| `/xxx/v1.0.0/manifest.json?arch=aarch64` | `/xxx/v1.0.0/manifest.json.sig?arch=aarch64` | 仅查 `v1.0.0` 的 ARM64 文件，允许 `channel=none` |
-
-只接受 `os` 和 `arch` 的[规范名称](#文件平台)。省略一项时，该字段不限，包括值为 `null` 的文件。两项都传时，同一文件必须同时满足两项。两项都省略时返回[原始指针或完整清单](#签名元数据)。
-
-自动指针按[固定地址](#固定地址)的 SemVer 规则选择包含匹配文件的最高版本。例如最新正式版仅有 Windows 文件，Linux 查询可以返回较早的正式版。手动锁定时只检查实际生效的目标。固定版本始终只查该版本。
-
-- 参数重复、未知（含 `track`）、值为空或不规范（含 `-`）返回 422。
-- 项目不存在或停用、版本不存在、没有匹配文件或平台指针已过期时返回 404。已下架的固定版本返回 410。
-
-| 筛选结果字段 | 含义 |
+| GET 路径 | 选择范围 |
 | --- | --- |
-| `type`、`format`、`algorithm`、`key_id` | 平台指针为 `resolution`，固定版本为 `filtered_manifest`。其余三项为 `1`、`Ed25519` 和签名公钥标识 |
-| `project`、`version`、`channel` | 项目、选中版本及其实际分类 |
-| `os`、`arch` | 查询条件，未指定的字段为 `null` |
-| `manifest_url`、`manifest_sha256` | 未筛选的完整清单地址及其原始正文的 SHA-256 |
-| `files` | 所有匹配文件，每项含 `path`、`bytes`、`sha256`、实际的 `os` 和 `arch`、下载地址 `url` |
-| `name`、`sequence`、`expires` | 仅平台指针含这三项。名称为 `latest` 或 `preview`，序号和到期时间（Unix 秒）沿用对应的项目指针 |
-| `published_at` | 仅固定版本筛选结果含此项，与完整清单的发布时间（Unix 秒）一致 |
+| `/xxx/latest.json?os=linux&arch=aarch64` | 支持 Linux ARM64 的最高正式版 |
+| `/xxx/preview.json?os=linux` | 支持 Linux 的最高正式版或预览版 |
+| `/xxx/v1.0.0/manifest.json?arch=aarch64` | 只查 `v1.0.0` 的 ARM64 文件，也可查询 `none` 版本 |
 
-配置 `server.public_origin` 时，`manifest_url` 和文件 `url` 为 HTTPS 绝对地址，否则为以 `/` 开头的站内路径。
+可选参数按下列规则组合，每项最多一次。
+
+| 参数 | 说明 |
+| --- | --- |
+| `os`、`arch` | 使用[规范名称](#文件平台)。同一文件须满足所有指定条件。未指定的维度不限，包括值为 `null` 的文件。不传平台条件则返回选中版本的全部文件 |
+| `installed_sha256` | 已安装制品的 SHA-256，64 个小写十六进制字符。以原始下载文件计算，安装器或压缩包应在安装成功后记录原件摘要。首次获取或需要完整响应时省略 |
+
+自动指针按[固定地址](#固定地址)的 SemVer 规则选择包含匹配文件的最高版本。例如最新正式版仅有 Windows 文件，Linux 查询可以返回较早的正式版。手动锁定时只检查实际生效的目标。固定版本始终只查该版本。`installed_sha256` 仅在选版和平台筛选完成后用于判断是否需要返回正文。
+
+| HTTP 状态 | 说明 |
+| --- | --- |
+| `200` | 返回匹配的文件列表。省略摘要、唯一文件摘要不同或匹配多个文件时均返回 `200`。客户端仍需比较版本 |
+| `204` | 恰好匹配一个文件且其摘要等于 `installed_sha256`。无响应正文，表示文件字节一致，版本号可能不同 |
+| `404` | 项目不存在或停用、版本不存在、无有效目标或无匹配文件 |
+| `410` | 指定的固定版本已下架 |
+| `422` | 参数重复、未知、为空、平台名不规范或摘要格式不合法 |
+
+上文的 `abc` 示例经 `GET /xxx/latest.json?os=linux&arch=aarch64` 选中时返回以下结构。为便于阅读，示例以占位符代替实际签名。
+
+```json
+{
+  "version": "v1.0.0",
+  "files": [
+    {
+      "url": "/xxx/v1.0.0/linux/app",
+      "bytes": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "signature": "<Base64>"
+    }
+  ]
+}
+```
+
+- `url` 为站点根相对路径，指向选中的固定版本。版本和各路径段按 UTF-8 分别转义，`+` 编码为 `%2B`。使用预设的 HTTPS 站点根地址解析。
+- `files` 每项都包含 `url`、`bytes`、`sha256` 和 `signature`。请求已指定的维度省略，未指定的维度保留，值可能为 `null`。只传 `os` 时返回 `arch`，只传 `arch` 时返回 `os`，未指定平台时两者都返回。
+- 已知唯一目标内容为 `abc` 时，在示例查询后追加 `&installed_sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` 会得到 `204`。检查状态后再解析 JSON。下载文件的 `ETag` 仍可用于断点续传。
 
 ### 校验平台更新
 
-1. 用可信[公钥集](#签名元数据)和分离签名验证筛选正文的原始字节。核对格式、算法、密钥标识、类型、项目、平台及指针名或固定版本号。验证指针时还要确认分类符合指针规则、`expires` 晚于当前可信时间，并拒绝低于同一 `(project, name, os, arch)` 已验证最高序号的结果。
-2. 从 `manifest_url` 和该地址加 `.sig` 取得完整清单及分离签名，验证原始正文的 SHA-256 和签名。核对项目、版本、分类及固定版本的发布时间。按相同条件筛选完整清单，核对文件无遗漏或重复，逐项比对路径、平台、下载地址、长度和摘要，再校验下载文件。
-3. 全部通过后才更新指针的最高序号。若恰逢签名切换，可重新获取并校验整组元数据。校验失败时停止更新。
+1. `200` 时核对版本号、目标平台、项目和版本的路径前缀。项目有多种安装包时按自身规则选出唯一目标，避免自动降级。拒绝非本站 URL、重定向和越界路径。
+2. 将文件流式下载到临时目录，核对字节数和 SHA-256，用可信公钥验证文件条目中的[签名](#签名元数据)。一次查询加一次文件下载即可。任一步失败均不得安装。
+3. 离线校验时下载不带 `installed_sha256` 的一份 JSON 和其中列出的所有文件，以 `mirror` 为根目录存放。按 `url` 的项目、版本和文件相对路径逐段解码保存。
 
-离线校验时按下表保存上述三个查询的原始正文，分离签名保存在同名文件后加 `.sig` 的路径。将完整的 `manifest.json`、`manifest.json.sig` 和按相对路径保存的全部匹配文件放入 `mirror/xxx/<选中版本>/`。
-
-| 筛选正文的本地路径 | `verify` 的版本与平台参数 |
+| 正文的本地路径 | `verify` 的版本与平台参数 |
 | --- | --- |
+| `mirror/xxx/latest.json` | `latest` |
 | `mirror/xxx/latest.linux.aarch64.json` | `latest --platform linux aarch64` |
 | `mirror/xxx/preview.linux.-.json` | `preview --platform linux -` |
+| `mirror/xxx/v1.0.0/manifest.json` | `v1.0.0` |
 | `mirror/xxx/manifest@v1.0.0.-.aarch64.json` | `v1.0.0 --platform - aarch64` |
+
+例如将上述查询正文保存为 `mirror/xxx/latest.linux.aarch64.json`，将对应文件保存为 `mirror/xxx/v1.0.0/linux/app`，然后运行以下命令。
 
 ```sh
 dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
 ```
 
-本地文件名和 `--platform` 参数用 `-` 表示未指定的维度，两项不能同时为 `-`。再次校验指针时追加 `--min-sequence N`，将 `N` 换成已验证的最高序号。固定版本不传此参数。
+本地文件名和 `--platform` 参数用 `-` 表示未指定的维度，两项不能同时为 `-`。未筛选时省略 `--platform`。
 
 ## 下载与限额
 
@@ -167,18 +187,15 @@ dn7-distribution verify --public-key keys.json mirror xxx latest --platform linu
 
 ## 签名元数据
 
-所有地址仅接受 GET 和 HEAD。返回 UTF-8 JSON，响应头带 `Cache-Control: no-store`。
+发布时站点为每个文件的 SHA-256 摘要签名。文件签名跟随查询结果内嵌在 `files[].signature`。公钥集和公开查询仅接受 GET 和 HEAD，响应头带 `Cache-Control: no-store`，有正文时使用 UTF-8 JSON。
 
-| 地址 | 内容 |
+| 内容 | 格式 |
 | --- | --- |
-| `/.well-known/dn7-distribution.json` | Ed25519 公钥集 `{"format":1,"keys":[...]}`，当前仅一把，按签名的 `key_id` 选择唯一匹配项。`keys[0].public_key` 为 32 字节小写十六进制，`key_id` 为公钥原始字节的 SHA-256 |
-| `/<项目>/<版本>/manifest.json` | `type=manifest`，含项目、版本、channel、published_at（Unix 秒）及按路径排序的 files，每项含 path、bytes、sha256、os、arch |
-| `/<项目>/latest.json`、`/<项目>/preview.json` | `type=pointer`，含 project、name、version、manifest_sha256、sequence 和 expires（Unix 秒）。无目标时返回 404 |
-| 上述清单或指针加 `os` 或 `arch` 查询参数 | [按平台解析版本](#按平台解析版本)，返回 `filtered_manifest` 或 `resolution` |
-| 上述清单或指针的路径加 `.sig` | 分离签名，`signature` 为 64 字节小写十六进制。另支持把 `.json` 替换为 `.sig`，保留相同的查询参数 |
+| `/.well-known/dn7-distribution.json` | 公钥集 `{"format":1,"keys":[...]}`，当前一个密钥。密钥记录含 `format=1`、`algorithm=Ed25519`、`public_key` 和 `key_id` |
+| `public_key`、`key_id` | 公钥原始 32 字节的小写十六进制表示。`key_id` 为这 32 字节的 SHA-256 小写十六进制摘要 |
+| `files[].sha256` | 64 个小写十六进制字符 |
+| `files[].signature` | 64 字节 Ed25519 签名，按标准 Base64 编码并保留填充，共 88 个字符 |
 
-公钥、签名和被签名对象都带 `format=1`、`algorithm=Ed25519`、`key_id`。签名覆盖原始 JSON 字节。验证时不得解析再序列化。发行包根目录保留 `manifest.json`、`manifest.json.sig` 和 `manifest.sig`。更改分类或文件平台会重签清单，保留最初发布时间和制品内容。
+对下载文件重新计算 SHA-256，将 32 字节原始摘要作为普通 Ed25519 的消息，使用预置可信公钥和 Base64 解码后的签名验证。避免把十六进制摘要文本、原文件或 JSON 当作验签消息。签名只认证文件内容。项目、版本、分类、平台、下载地址和更新时效依靠 HTTPS 站点，文件签名本身无法识别旧版本重放或文件归属错误。修改分类和平台信息无需重签文件。
 
-指针有效期 24 小时，剩余 12 小时以内自动续签。序号按项目和指针独立记录，取上次值加一与当前 Unix 毫秒数中的较大值。时钟落后于已记录序号超过 1 秒时暂停签名并报警，容差内序号仍严格递增。使用可信的本地时间校验有效期，保存已验证的最高序号，拒绝更小的序号。有效期内尚未见过更新序号的客户端仍可能收到旧的有效记录。
-
-Action 发布后核对服务端签名、分类、项目、版本、发布时间、文件平台与本地制品清单。默认从发布 API 响应取得公钥。使用独立可信来源固定 `public-key` 可避免仅依赖该响应建立信任。
+新协议移除了清单及指针的分离签名、序号和时效检查。站点、客户端、CLI 和 Action 需配套升级。Action 发布后读取固定版本的公开 `manifest.json`，与批次及本地文件逐项核对并验证文件签名。默认从批次的 `signing_key` 获取公钥。建议由独立可信渠道核对后，在 `public-key` 参数中固定公钥。

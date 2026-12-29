@@ -1,238 +1,189 @@
-//! Signed platform selections. Public requests only look up immutable bytes.
-use crate::{platform, public::encode, signing::Signer, store::*};
-use axum::{body::Bytes, extract::Query, http::Uri};
-use rusqlite::{Connection, params};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-
-struct Record {
-    expires: Option<i64>,
-    document: Bytes,
-    signature: Bytes,
-}
-#[derive(Default)]
-pub(crate) struct Index(HashMap<String, Record>);
-
-fn index_key(project: &str, target: &str, os: &str, arch: &str) -> String {
-    format!("{project}/{target}/{os}/{arch}")
-}
-
-// A new public origin changes the signed URLs. Remove stale responses before
-// the initial snapshot. The normal renewal path also handles retries.
-pub(crate) fn invalidate_old_origin(store: &Store, origin: &str) -> Result<()> {
-    let mut db = store.conn.lock().map_err(|_| INTERNAL)?;
-    let tx = db.transaction()?;
-    let fixed = tx.execute(
-        "DELETE FROM manifest_filters WHERE instr(json_extract(document,'$.manifest_url'),?1 || '/')<>1",
-        [origin],
-    )?;
-    let dynamic = tx.execute(
-        "DELETE FROM resolutions WHERE instr(json_extract(document,'$.manifest_url'),?1 || '/')<>1",
-        [origin],
-    )?;
-    if fixed + dynamic > 0 {
-        tx.execute("UPDATE pointers SET expires=0", [])?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-pub(crate) fn load(db: &Connection) -> Result<Index> {
-    let mut index = Index::default();
-    let mut q = db.prepare(
-        "SELECT t.project,t.track,t.os,t.arch,t.expires,t.document,t.signature
-        FROM resolutions t JOIN projects p ON p.slug=t.project
-        JOIN releases r ON r.project=t.project AND r.version=t.version
-        WHERE p.enabled=1 AND r.status='published'
-        UNION ALL
-        SELECT r.project,r.version,t.os,t.arch,NULL,t.document,t.signature
-        FROM manifest_filters t JOIN releases r ON r.id=t.release
-        JOIN projects p ON p.slug=r.project WHERE p.enabled=1 AND r.status='published'",
-    )?;
-    let mut cursor = q.query([])?;
-    while let Some(row) = cursor.next()? {
-        let field = |i: usize| row.get_ref(i)?.as_str().map_err(|_| INTERNAL);
-        let key = index_key(field(0)?, field(1)?, field(2)?, field(3)?);
-        index.0.insert(
-            key,
-            Record {
-                expires: row.get(4)?,
-                document: row.get::<_, String>(5)?.into(),
-                signature: row.get::<_, String>(6)?.into(),
-            },
-        );
-    }
-    Ok(index)
-}
+//! Immutable selections over the public catalog. Each artifact and signature
+//! lives once, shared by all compatible OS and architecture combinations.
+use crate::{download::FileInfo, platform, public::encode, signing, store::*};
+use axum::{
+    Json,
+    extract::Query,
+    http::{StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use base64ct::{Base64, Encoding};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selector {
+struct Params {
+    os: Option<String>,
+    arch: Option<String>,
+    installed_sha256: Option<String>,
+}
+
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
+struct Platform {
     os: Option<String>,
     arch: Option<String>,
 }
 
-impl Index {
-    pub(crate) fn select(
-        &self,
-        project: &str,
-        target: &str,
-        file: &str,
-        uri: &Uri,
-    ) -> Result<Bytes> {
-        let Query(sel) = Query::<Selector>::try_from_uri(uri).map_err(|_| BAD)?;
-        if (sel.os.is_none() && sel.arch.is_none())
-            || sel.os.as_deref().is_some_and(|s| !platform::valid_os(s))
-            || sel
+pub(crate) struct Selection {
+    platform: Platform,
+    installed: Option<String>,
+}
+impl Selection {
+    pub fn parse(uri: &Uri) -> Result<Self> {
+        let Query(params) = Query::<Params>::try_from_uri(uri).map_err(|_| BAD)?;
+        if params.os.as_deref().is_some_and(|v| !platform::valid_os(v))
+            || params
                 .arch
                 .as_deref()
-                .is_some_and(|s| !platform::valid_arch(s))
+                .is_some_and(|v| !platform::valid_arch(v))
+            || params
+                .installed_sha256
+                .as_deref()
+                .is_some_and(|v| !signing::valid_digest(v))
         {
             return Err(BAD);
         }
-        let key = index_key(
-            project,
-            target,
-            &sel.os.unwrap_or_default(),
-            &sel.arch.unwrap_or_default(),
-        );
-        let record = self
-            .0
-            .get(&key)
-            .filter(|r| r.expires.is_none_or(|t| t > now()))
-            .ok_or(MISSING)?;
-        Ok(if file.ends_with(".sig") {
-            &record.signature
-        } else {
-            &record.document
-        }
-        .clone())
+        Ok(Self {
+            platform: Platform {
+                os: params.os,
+                arch: params.arch,
+            },
+            installed: params.installed_sha256,
+        })
     }
 }
 
-// A file participates in at most three selections. Derive them from the full
-// manifest, retaining its path order and explicit nulls for unknown attributes.
-fn sign_filters(
-    db: &Connection,
-    key: &Signer,
-    origin: &str,
-    id: &str,
-    doc: &str,
-    digest: &str,
-) -> Result<()> {
-    let manifest: Value = serde_json::from_str(doc).map_err(|_| INTERNAL)?;
-    let project = manifest["project"].as_str().ok_or(INTERNAL)?;
-    let version = manifest["version"].as_str().ok_or(INTERNAL)?;
-    let base = format!("{origin}/{project}/{}/", encode(version));
-    let mut groups: HashMap<(&str, &str), Vec<Value>> = HashMap::new();
-    for file in manifest["files"].as_array().ok_or(INTERNAL)? {
-        let path = file["path"].as_str().ok_or(INTERNAL)?;
+pub(crate) struct Artifact {
+    pub info: FileInfo,
+    url: String,
+    signature: String,
+    platform: Platform,
+}
+impl Artifact {
+    pub fn new(
+        base: &str,
+        path: &str,
+        info: FileInfo,
+        os: Option<String>,
+        arch: Option<String>,
+        signature: [u8; 64],
+    ) -> Self {
         let encoded = path.split('/').map(encode).collect::<Vec<_>>().join("/");
-        let mut item = file.clone();
-        item["url"] = json!(format!("{base}{encoded}"));
-        let os = file["os"].as_str();
-        let arch = file["arch"].as_str();
-        if let Some(os) = os {
-            groups.entry((os, "")).or_default().push(item.clone());
-        }
-        if let Some(arch) = arch {
-            groups.entry(("", arch)).or_default().push(item.clone());
-        }
-        if let (Some(os), Some(arch)) = (os, arch) {
-            groups.entry((os, arch)).or_default().push(item);
+        Self {
+            info,
+            url: format!("{base}/{encoded}"),
+            signature: Base64::encode_string(&signature),
+            platform: Platform { os, arch },
         }
     }
-    let mut insert = db.prepare(
-        "INSERT INTO manifest_filters(release,os,arch,document,signature) VALUES(?,?,?,?,?)",
-    )?;
-    for ((os, arch), files) in groups {
-        let (body, sig) = key.sign(json!({
-            "type":"filtered_manifest","project":project,"version":version,
-            "channel":manifest["channel"],"published_at":manifest["published_at"],
-            "os":(!os.is_empty()).then_some(os),"arch":(!arch.is_empty()).then_some(arch),
-            "manifest_sha256":digest,"manifest_url":format!("{base}manifest.json"),"files":files
-        }));
-        insert.execute(params![id, os, arch, body, sig])?;
-    }
-    Ok(())
 }
 
-// Publication, edits, migrations and changes of origin invalidate entire groups
-// atomically. Routine renewals need only sign the moving pointers.
-fn fill_missing(db: &Connection, key: &Signer, project: &str, origin: &str) -> Result<()> {
-    let mut st=db.prepare(
-        "SELECT r.id,m.document,m.digest FROM releases r JOIN manifests m ON m.release=r.id
-         WHERE r.project=? AND r.status='published'
-           AND NOT EXISTS (SELECT 1 FROM manifest_filters t WHERE t.release=r.id)
-           AND EXISTS (SELECT 1 FROM files f WHERE f.release=r.id AND (f.os IS NOT NULL OR f.arch IS NOT NULL))")?;
-    let mut cursor = st.query([project])?;
-    while let Some(row) = cursor.next()? {
-        let field = |i: usize| row.get_ref(i)?.as_str().map_err(|_| INTERNAL);
-        sign_filters(db, key, origin, field(0)?, field(1)?, field(2)?)?;
+#[derive(Default)]
+pub(crate) struct Files {
+    pub by_path: BTreeMap<String, Arc<Artifact>>,
+    groups: HashMap<Platform, Vec<Arc<Artifact>>>,
+}
+impl Files {
+    pub fn insert(&mut self, path: String, item: Artifact) {
+        let item = Arc::new(item);
+        let p = &item.platform;
+        let mut include = |os, arch| {
+            self.groups
+                .entry(Platform { os, arch })
+                .or_default()
+                .push(Arc::clone(&item))
+        };
+        include(None, None);
+        if p.os.is_some() {
+            include(p.os.clone(), None);
+        }
+        if p.arch.is_some() {
+            include(None, p.arch.clone());
+        }
+        if p.os.is_some() && p.arch.is_some() {
+            include(p.os.clone(), p.arch.clone());
+        }
+        self.by_path.insert(path, item);
     }
-    Ok(())
+
+    pub fn respond(&self, version: &str, selection: &Selection) -> Result<Response> {
+        let platform = &selection.platform;
+        let files = self.groups.get(platform).ok_or(MISSING)?;
+        if let [file] = files.as_slice()
+            && selection.installed.as_deref() == Some(file.info.digest.as_str())
+        {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let files = files
+            .iter()
+            .map(|f| Entry {
+                url: &f.url,
+                bytes: f.info.len,
+                sha256: &f.info.digest,
+                signature: &f.signature,
+                os: platform.os.is_none().then_some(f.platform.os.as_deref()),
+                arch: platform
+                    .arch
+                    .is_none()
+                    .then_some(f.platform.arch.as_deref()),
+            })
+            .collect();
+        Ok(Json(Release { version, files }).into_response())
+    }
 }
 
-pub(crate) fn rebuild(db: &Connection, key: &Signer, project: &str, origin: &str) -> Result<()> {
-    fill_missing(db, key, project, origin)?;
-    let versions = crate::versions::candidates(db, project)?;
-    db.execute("DELETE FROM resolutions WHERE project=?", [project])?;
-    let pointers = rows(
-        db,
-        "SELECT name,locked,target,sequence,expires FROM pointers WHERE project=? AND target IS NOT NULL",
-        [project],
-    )?;
-    let mut st = db.prepare(
-        "INSERT INTO resolutions(project,track,os,arch,version,expires,document,signature)
-                VALUES(?,?,?,?,?,?,?,?)",
-    )?;
-    // Load JSON only for the first compatible version of each selection.
-    let mut available: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    let mut pairs = db.prepare(
-        "SELECT r.version,t.os,t.arch FROM releases r JOIN manifest_filters t ON t.release=r.id
-         WHERE r.project=? AND r.status='published' AND r.channel!='none'",
-    )?;
-    let mut cursor = pairs.query([project])?;
-    while let Some(row) = cursor.next()? {
-        available
-            .entry(row.get(0)?)
-            .or_default()
-            .push((row.get(1)?, row.get(2)?));
+#[derive(Serialize)]
+struct Release<'a> {
+    version: &'a str,
+    files: Vec<Entry<'a>>,
+}
+#[derive(Serialize)]
+struct Entry<'a> {
+    url: &'a str,
+    bytes: u64,
+    sha256: &'a str,
+    signature: &'a str,
+    // Missing means the requester already specified this dimension.
+    // JSON null means it is unknown for this particular file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arch: Option<Option<&'a str>>,
+}
+
+pub(crate) struct Pointer {
+    pub target: String,
+    locked: bool,
+    compatible: HashMap<Platform, String>,
+}
+impl Pointer {
+    pub fn new(target: String, locked: bool) -> Self {
+        Self {
+            target,
+            locked,
+            compatible: HashMap::new(),
+        }
     }
-    let mut query = db.prepare(
-        "SELECT t.document FROM releases r JOIN manifest_filters t ON t.release=r.id
-         WHERE r.project=? AND r.version=? AND t.os=? AND t.arch=?",
-    )?;
-    for pointer in &pointers {
-        let name = pointer["name"].as_str().ok_or(INTERNAL)?;
-        let expires = pointer["expires"].as_i64().ok_or(INTERNAL)?;
-        let mut seen = HashSet::new();
-        for candidate in &versions {
-            let v = &candidate.version;
-            if (name == "latest" && !candidate.stable)
-                || (!pointer["locked"].is_null() && pointer["target"] != *v)
-            {
-                continue;
-            }
-            let Some(platforms) = available.get(v) else {
-                continue;
-            };
-            for (os, arch) in platforms {
-                if !seen.insert((os, arch)) {
-                    continue;
+    // Candidates arrive in descending SemVer precedence. A manual lock uses
+    // the effective global target, including preview's latest floor.
+    pub fn consider(&mut self, version: &str, files: &Files) {
+        if !self.locked {
+            for platform in files.groups.keys() {
+                if !self.compatible.contains_key(platform) {
+                    self.compatible.insert(platform.clone(), version.to_owned());
                 }
-                let fixed: String = query.query_row(params![project, v, os, arch], |r| r.get(0))?;
-                let mut body: Value = serde_json::from_str(&fixed).map_err(|_| INTERNAL)?;
-                body.as_object_mut().ok_or(INTERNAL)?.remove("published_at");
-                body["type"] = json!("resolution");
-                body["name"] = json!(name);
-                body["sequence"] = pointer["sequence"].clone();
-                body["expires"] = json!(expires);
-                let (doc, sig) = key.sign(body);
-                st.execute(params![project, name, os, arch, v, expires, doc, sig])?;
             }
         }
     }
-    Ok(())
+    pub fn select(&self, selection: &Selection) -> Result<&str> {
+        let p = &selection.platform;
+        if self.locked || (p.os.is_none() && p.arch.is_none()) {
+            return Ok(&self.target);
+        }
+        self.compatible.get(p).map(String::as_str).ok_or(MISSING)
+    }
 }

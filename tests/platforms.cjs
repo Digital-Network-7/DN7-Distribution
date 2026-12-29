@@ -46,7 +46,7 @@ async function test() {
   }), /Platform mismatch/)
   for (const file of original) assert.deepEqual(Object.keys(file).sort(),['bytes','path','sha256'])
 
-  // A valid signature must also describe the same inferred platform as the API.
+  // The public file list must agree with the batch even though signatures cover only bytes.
   let readManifest = false
   await assert.rejects(publish(env,async (url,init) => {
     const response = await fetch(url,init)

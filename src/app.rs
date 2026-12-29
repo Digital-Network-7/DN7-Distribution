@@ -214,11 +214,6 @@ pub async fn serve(
         let _ = tokio::signal::ctrl_c().await;
     };
 
-    crate::filters::invalidate_old_origin(
-        &store,
-        server.public_origin.as_deref().unwrap_or_default(),
-    )
-    .map_err(|e| io::Error::other(e.1))?;
     let readers = Readers::open(&store.root).map_err(|e| io::Error::other(e.1))?;
     let catalog = readers
         .run(public::Catalog::load)
@@ -238,9 +233,6 @@ pub async fn serve(
     }));
     s.db(|db| crate::download::prune_ips(db, now()))
         .map_err(|e| io::Error::other(e.1))?;
-    if crate::signing::renew(&s).is_err() {
-        eprintln!("ALERT: pointer renewal failed at startup, administrator action may be required");
-    }
     let app = router(s.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let handle = axum_server::Handle::new();
     let stop = handle.clone();
@@ -267,9 +259,6 @@ pub async fn serve(
                     Ok(()) => last_prune = now(),
                     Err(_) => eprintln!("cannot expire inactive IP digests"),
                 }
-            }
-            if crate::signing::renew(&meter).is_err() {
-                eprintln!("ALERT: cannot renew signed pointers");
             }
             if meter.catalog.load().is_none() && meter.refresh_catalog().is_err() {
                 eprintln!("cannot refresh public catalog")

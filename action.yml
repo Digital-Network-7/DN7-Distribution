@@ -1,5 +1,5 @@
 name: DN7 Distribution
-description: Publish a complete version to a standalone DN7 Distribution site
+description: Publish artifacts to DN7 Distribution and verify each file signature
 inputs:
   server:
     description: HTTPS origin of the distribution server

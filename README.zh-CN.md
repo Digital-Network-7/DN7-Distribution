@@ -6,16 +6,16 @@
 
 ## 首次启动
 
-从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。以 x86_64 为例，ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
+从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。文件签名需要 v0.1.5 或更新版本，数据库需升级到 v4。ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.4-linux-x86_64
-./dn7-distribution-v0.1.4-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.5-linux-x86_64
+./dn7-distribution-v0.1.5-linux-x86_64
 ```
 
 首次运行自动在程序旁创建 `config.toml` 和 `data/`。按提示为 `admin` 设置密码，服务随即启动。再次运行直接使用原有配置和账号。默认仅监听 `127.0.0.1:8080`，端口占用时可修改配置中的 `server.listen`。
 
-**升级已有站点前**，请先停服并[备份整个数据目录](deploy/README.md#磁盘快照和在线清理)。v0.1.1 或更早版本需先处理[项目字段变更](deploy/README.md#项目字段变更)。使用 v1 或 v2 数据库的站点须用新程序执行 `migrate --config <配置文件路径>`，升级到 v3 后再启动服务。
+**升级已有站点前**，请先停服并[备份整个数据目录](deploy/README.md#磁盘快照和在线清理)。v0.1.1 或更早版本需先处理[项目字段变更](deploy/README.md#项目字段变更)。使用 v1、v2 或 v3 数据库的站点须先[恢复并验证备份](deploy/README.md#平台元数据升级)，用新程序对停服副本执行 `migrate --config <配置文件路径>`，验证文件和签名后再切换到升级后的 v4 数据目录。
 
 ### 从源码构建或指定配置
 
@@ -33,7 +33,7 @@ cp -n config.example.toml config.toml
 - `check` 只检查 TOML 与 TLS 材料。`init` 交互输入两次密码，长度 12–256 字节，无默认密码。自动化可通过标准输入传入一行。每个数据目录只能初始化一次。初始账号为 `admin`，可在初始化命令末尾加 `--username <账号>` 指定。
 - [后台](http://127.0.0.1:8080/admin/) 需要同时输入账号与密码。通过「设置 → 账号与密码」或点击顶部账号可修改两者，修改时须验证当前密码。账号区分大小写，长度为 1–64 个字符，不含空白和控制字符。仅改账号时将新密码和确认框留空。会话最长 12 小时，退出使当前会话失效，修改账号或密码使所有会话失效。`serve` 在空目录也能启动，初始化管理员前不能登录。
 - [下载站](http://127.0.0.1:8080/) 以浏览器语言显示 21 种语言和地区版本，无匹配或禁用脚本时显示英文。语言不改变 URL。[健康检查](http://127.0.0.1:8080/healthz) 成功返回 `ok`。
-- 数据目录默认为配置文件旁的 `data/`。首次初始化会创建 v3 数据库并生成站点签名私钥。只允许一个进程持有站点锁。Ctrl+C 或 SIGTERM 停机。公网使用 HTTPS 或可信代理，详见[部署说明](deploy/README.md)。
+- 数据目录默认为配置文件旁的 `data/`。首次初始化会创建 v4 数据库并生成站点签名私钥。只允许一个进程持有站点锁。Ctrl+C 或 SIGTERM 停机。公网使用 HTTPS 或可信代理，详见[部署说明](deploy/README.md)。
 
 全站和项目统计共用同一个起始时间。独立 IP 数单独累计，摘要在最后一次完整下载满 90 天后过期，再次下载会重新计数。
 
@@ -50,10 +50,10 @@ cp -n config.example.toml config.toml
 
 在项目页进入「管理 Key → 新建 Key」，或在「API Key」页按描述、目录路径搜索并选择项目。电脑端项目列表在左侧，手机端在顶部。核对签发窗口中的所属项目后再生成 Key。默认勾选上传和发布，按需设置到期时间。明文仅显示一次。在**构建项目的仓库**中创建 Actions Secret `DN7_DISTRIBUTION_KEY`。轮换时先创建新 Key，替换 Secret 并确认发布成功，再撤销旧 Key。
 
-构建任务将多平台文件汇总到 `dist/`，在标签工作流最后加一次发布步骤。以下示例将 `dist/linux/app` 作为 Linux ARM64 正式版发布，请按实际制品修改分类、路径和平台。示例中的 `@main` 需要先把此 Action 发布到目标仓库对应分支。正式使用时将其换成已审查的完整提交 SHA，并替换站点域名。当前仓库内的本地测试直接执行工作区脚本。
+构建任务将多平台文件汇总到 `dist/`，在标签工作流最后加一次发布步骤。以下示例将 `dist/linux/app` 作为 Linux ARM64 正式版发布，请按实际制品修改分类、路径和平台。把 `REPLACE_WITH_VERIFIED_COMMIT_SHA` 换成已审查、支持文件签名的 40 位提交 SHA，并替换站点域名。
 
 ```yaml
-- uses: Digital-Network-7/DN7-Distribution@main
+- uses: Digital-Network-7/DN7-Distribution@REPLACE_WITH_VERIFIED_COMMIT_SHA
   id: release
   with:
     server: https://downloads.example.org
@@ -76,16 +76,20 @@ cp -n config.example.toml config.toml
 
 测试通过后可直接将预览版转为正式版。为该项目单独签发有「修改版本分类」权限的 Key，调用 [版本分类接口](API.md#修改已发布版本的分类) 并指定 `stable`，无需重新上传或发布。此权限默认不勾选。
 
-项目页可以管理版本分类、锁定 `latest` 和 `preview`、保留版本、预览存储清理。Action 可用 `public-key` 固定签名公钥，发布后自动验签并核对文件摘要和平台。
+项目页可以管理版本分类、锁定 `latest` 和 `preview`、保留版本、预览存储清理。Action 发布后读取一次公开的 `manifest.json`，核对每个文件的 URL、大小、摘要和平台并逐个验签。用 `public-key` 固定独立可信的 Ed25519 公钥（64 个小写十六进制字符）。不指定时信任发布 API 返回的公钥。
+
+站点升级后，将 Action 固定到支持文件签名的已审查提交。旧版 Action 仍依赖分离签名。若新版 Action 在旧站上验签失败，版本可能已经发布，迁移后请用原文件重跑该任务。
 
 ## 按平台获取更新
 
-无需项目 Key。请求 `GET /xxx/latest.json?os=linux&arch=aarch64` 获取正文，用相同参数请求 `GET /xxx/latest.json.sig?os=linux&arch=aarch64` 获取分离签名。省略一项时该字段不限，两项都省略时返回原始指针或完整清单。
+通过 HTTPS 请求 `GET /xxx/latest.json?os=linux&arch=aarch64`，无需项目 Key。三个入口均返回 `version` 和 `files`。每个文件含站点根相对地址 `url`、`bytes`、`sha256` 和 Base64 编码的 `signature`。只返回未指定的平台字段。两项都省略时列出选中版本的全部文件。用可信站点的源地址解析下载路径。
 
 - 带平台参数的 `latest.json` 按 SemVer 选择支持该平台的最高正式版。`/xxx/preview.json?os=linux` 还会考虑预览版，匹配任意架构的 Linux 文件。手动锁定时只检查实际生效的指针目标。
 - `/xxx/v1.0.0/manifest.json?arch=aarch64` 只取 `v1.0.0` 的 ARM64 文件，允许 `channel=none`。无匹配返回 404。
 
-通过可信渠道取得完整[公钥集](deploy/README.md#签名和镜像校验)，保存为 `keys.json`。按[平台镜像目录说明](API.md#校验平台更新)保存筛选原文、分离签名、完整签名清单及匹配文件，再执行对应命令。
+`installed_sha256` 可传入本地安装包原件的 SHA-256（64 个小写十六进制字符）。仅当筛选结果恰好一个文件且摘要一致时，返回 204 空正文。多文件或摘要不同则返回 200。客户端仍需比较版本号，确认是否升级。
+
+通过可信渠道取得完整[公钥集](deploy/README.md#签名和镜像校验)，保存为 `keys.json`。按[平台镜像目录说明](API.md#校验平台更新)保存一次查询返回的 200 JSON 和其中列出的全部文件，再执行对应命令。
 
 ```sh
 dn7-distribution verify --public-key keys.json mirror xxx latest --platform linux aarch64
@@ -93,7 +97,7 @@ dn7-distribution verify --public-key keys.json mirror xxx preview --platform lin
 dn7-distribution verify --public-key keys.json mirror xxx v1.0.0 --platform - aarch64
 ```
 
-命令行和镜像文件名用 `-` 表示省略的一项。再次校验指针时追加 `--min-sequence N`，将 `N` 换成同一项目、指针名、系统和架构已验证的最高序号。固定版本不传此参数。
+命令行和镜像文件名用 `-` 表示省略的一项。每份 Ed25519 签名仅覆盖对应文件 SHA-256 摘要的 32 个原始字节。版本、平台、下载地址和更新选择依赖 HTTPS。单个文件验签通过无法证明它是最新版本，也无法单独防止回滚。命令行已移除 `--min-sequence`。
 
 ## 验收
 
@@ -108,6 +112,8 @@ python3 -B tests/resilience.py
 python3 -B tests/versions.py
 python3 -B tests/signing.py
 python3 -B tests/platforms.py
+python3 -B tests/transfer.py
+node --test tests/sync-release.cjs
 python3 -B tests/action.py
 node scripts/test-directory.cjs
 sh scripts/test-container.sh

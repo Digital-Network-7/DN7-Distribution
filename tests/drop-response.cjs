@@ -11,5 +11,5 @@ publish(process.env, async (url, init) => {
   }
   return response
 }).then(() => {
-  if (discarded.size !== (process.env['INPUT_REPLACE-PENDING'] === 'true' ? 7 : 6)) process.exitCode = 1
+  if (discarded.size !== (process.env['INPUT_REPLACE-PENDING'] === 'true' ? 6 : 5)) process.exitCode = 1
 }).catch(() => { process.exitCode = 1 })

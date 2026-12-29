@@ -51,7 +51,7 @@ def test(d):
         run(script=Path(__file__).with_name('drop-response.cjs').resolve(),expected='xxx')
         run(pinned=s.call('/.well-known/dn7-distribution.json')['keys'][0]['public_key'])
         run(False,pinned='0'*64)
-        run(False,script=Path(__file__).with_name('tamper.cjs').resolve())
+        run(script=Path(__file__).with_name('tamper.cjs').resolve())
         run(script=Path(__file__).with_name('platforms.cjs').resolve())
         assert (d/'out').read_text()==('url='+origin+'/xxx/v1/\n')*2
         assert len(s.call('/admin/api/releases'))==1
@@ -60,9 +60,15 @@ def test(d):
         platforms='{"linux/app":{"os":"macos","arch":"aarch64"},"windows/app.exe":{"os":null}}'
         run(version='platforms',platforms=platforms)
         run(version='platforms',platforms=platforms)
-        signed={f['path']:f for f in s.call('/xxx/platforms/manifest.json')['files']}
-        assert signed['linux/app']['os']=='macos' and signed['linux/app']['arch']=='aarch64'
-        assert signed['windows/app.exe']['os'] is None
+        listed={f['url']:f for f in s.call('/xxx/platforms/manifest.json')['files']}
+        assert listed['/xxx/platforms/linux/app']['os']=='macos'
+        assert listed['/xxx/platforms/linux/app']['arch']=='aarch64'
+        assert listed['/xxx/platforms/windows/app.exe']['os'] is None
+        special=workspace/'dist'/'linux'/'安装包 +#!%.bin'
+        special.write_text('special')
+        run(version='v1.0.0+build')
+        assert s.call('/xxx/v1.0.0%2Bbuild/linux/%E5%AE%89%E8%A3%85%E5%8C%85%20%2B%23%21%25.bin')==b'special'
+        special.unlink()
         (workspace/'dist'/'empty').touch()
         run(version='v-empty',channel='none')
         assert next(r for r in s.call('/admin/api/releases') if r['version']=='v-empty')['channel']=='none'

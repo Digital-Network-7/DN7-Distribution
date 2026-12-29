@@ -182,7 +182,7 @@ async fn delete_project(
         db.execute("DELETE FROM pointers WHERE project=?", [&project])?;
         db.execute("DELETE FROM keys WHERE project=?", [&project])?;
         db.execute("DELETE FROM project_days WHERE project=?", [&project])?;
-        // files and manifests cascade from releases.
+        // File rows cascade from releases.
         db.execute("DELETE FROM releases WHERE project=?", [&project])?;
         if db.execute("DELETE FROM projects WHERE slug=?", [&project])? != 1 {
             return Err(MISSING);
@@ -379,7 +379,6 @@ async fn overview(State(s): State<Site>) -> Reply {
         )?
         .pop()
         .ok_or(INTERNAL)?;
-        info["clock_alert"]=json!(crate::signing::clock_alert(db)?);
         let today = crate::download::reporting_day(now());
         let first =
             crate::download::reporting_day(info["counting_since"].as_i64().ok_or(INTERNAL)?);

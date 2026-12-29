@@ -269,7 +269,7 @@ def project_deletion(d):
         assert (data/'releases'/live).is_dir() and (data/'staging'/pending).is_dir()
         s.call('/pkg/v0.9.0/app',expect=410)
         s.call('/pkg/latest/app',expect=302)
-        metadata=['v1.0.0/manifest.json','v1.0.0/manifest.json.sig','latest.json','preview.json.sig']
+        metadata=['v1.0.0/manifest.json','latest.json','preview.json']
         for path in metadata:
             s.call('/pkg/'+path)
 
@@ -300,8 +300,7 @@ def project_deletion(d):
             assert db.execute('SELECT slug FROM projects').fetchall()==[('pkg-docs',)]
             for table in ('keys','project_days','releases','pointers'):
                 assert not db.execute(f"SELECT 1 FROM {table} WHERE project='pkg'").fetchone(),table
-            for table in ('files','manifests'):
-                assert db.execute(f'SELECT release FROM {table}').fetchall()==[(sibling,)],table
+            assert db.execute('SELECT release FROM files').fetchall()==[(sibling,)]
             assert not db.execute('PRAGMA foreign_key_check').fetchall()
         paths=[data/base/rid for base in ('staging','releases') for rid in (live,pending,removed)]
         # Restart before the next sweep. Recovery must not depend on memory.

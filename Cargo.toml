@@ -1,7 +1,7 @@
 [package]
 name = "dn7-distribution"
 description = "Standalone download site and software distribution service"
-version = "0.1.4"
+version = "0.1.5"
 repository = "https://github.com/Digital-Network-7/DN7-Distribution"
 edition = "2024"
 rust-version = "1.96"
@@ -16,6 +16,7 @@ arc-swap = "1"
 tower-layer = "0.3"
 semver = "1"
 ring = "0.17"
+base64ct = { version = "1", features = ["alloc"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "fs", "io-util", "signal", "sync", "time"] }

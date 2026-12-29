@@ -254,7 +254,6 @@ function overview(o) {
   const today = new Date().toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric',month:'long',day:'numeric',weekday:'short'})
   main.innerHTML = heading(titles.overview, `<time class="today">${icon('calendar')}${today}</time>
     <button type="button" data-task="reloadOverview" aria-label="刷新概览" title="刷新概览">${icon('refresh')}</button>`) +
-    (o.clock_alert?'<section role="alert" class="warning">系统时间落后于已记录的指针序号超过 1 秒，已暂停签名。请检查服务器时钟。</section>':'')+
     `<section class="metrics" aria-label="站点统计">${metrics.map(([symbol,label,value,info]) =>
       `<div class="metric metric-${symbol}" title="${info ? info + ' · 自 ' + date(o.counting_since) + ' 起' : label}"><p>${icon(symbol)}${label}</p><b>${value.toLocaleString('zh-CN')}</b></div>`).join('')}</section>
     <div class="dashboard"></div><section id="ranking"></section>`

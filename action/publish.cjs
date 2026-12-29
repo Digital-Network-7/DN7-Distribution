@@ -95,37 +95,56 @@ function verifyFiles(files, expected, allowInference = false) {
   return actual
 }
 
-async function verifyPublication(batch, batchFiles, version, channel, pinned, request, origin, sleep) {
+const encode = value => encodeURIComponent(value).replace(/[!'()*]/g,
+  c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+
+async function readManifest(url, request, sleep) {
+  // Fetch the public file list once, without the project credential.
+  for (let i=0;i<4;i++) {
+    try {
+      const res = await request(url,{method:'GET',redirect:'manual',cache:'no-store'})
+      if (res.status===200) return await res.json()
+      await res.body?.cancel()
+      if (res.status===429) await sleep(5000 * 2 ** i)
+    } catch { /* retry without exposing server data */ }
+    if (i<3) await sleep(400 * 2 ** i)
+  }
+  throw new PublishError('Could not download the public file list')
+}
+
+async function verifyPublication(batch, batchFiles, pinned, request, origin, sleep) {
   const trusted = batch.signing_key
   const raw = pinned || trusted?.public_key
-  check(/^[a-f0-9]{64}$/.test(raw) && trusted?.public_key === raw, 'Missing or unexpected signing key')
+  check(typeof raw==='string' && /^[a-f0-9]{64}$/.test(raw) && trusted?.public_key===raw,
+    'Missing or unexpected signing key')
   const bytes = Buffer.from(raw,'hex')
   const id = createHash('sha256').update(bytes).digest('hex')
+  check(trusted.key_id===id && trusted.algorithm==='Ed25519' && trusted.format===1,
+    'Invalid signing key metadata')
   const key = createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x:bytes.toString('base64url')}})
-  // The public manifest is fetched without the project credential.
-  async function read(path) {
-    for (let i=0;i<4;i++) {
-      try {
-        const res = await request(origin+batch.url+path,{method:'GET',redirect:'manual',cache:'no-store'})
-        if (res.ok) return Buffer.from(await res.arrayBuffer())
-        await res.body?.cancel()
-        if (res.status===429) await sleep(5000 * 2 ** i)
-      } catch { /* retry without exposing server data */ }
-      if (i<3) await sleep(400 * 2 ** i)
-    }
-    throw new PublishError('Could not download the signed manifest')
+  const base = '/' + batch.project + '/' + encode(batch.version) + '/'
+  const doc = await readManifest(origin+base+'manifest.json',request,sleep)
+  check(doc?.type!=='manifest', 'Upgrade the distribution server to file signatures and rerun this job')
+  check(doc?.version===batch.version, 'Public version mismatch')
+  check(Array.isArray(doc.files) && doc.files.length===batchFiles.size, 'Manifest mismatch')
+
+  // Bind every returned URL to one local artifact, independent of response order.
+  const expected = new Map()
+  for (const file of batchFiles.values()) {
+    expected.set(base+file.path.split('/').map(encode).join('/'),file)
   }
-  const doc = await read('manifest.json')
-  const sig = JSON.parse(await read('manifest.json.sig'))
-  check(/^[a-f0-9]{128}$/.test(sig.signature) &&
-    verify(null,doc,key,Buffer.from(sig.signature,'hex')), 'Manifest signature verification failed')
-  const signed = JSON.parse(doc)
-  check([trusted,sig,signed].every(m => m.key_id===id && m.algorithm==='Ed25519' && m.format===1) &&
-    signed.type==='manifest' && signed.project===batch.project && signed.version===version &&
-    signed.channel===batch.channel && (!channel || signed.channel===channel) &&
-    signed.published_at===batch.updated,
-    'Signed release metadata mismatch')
-  verifyFiles(signed.files,batchFiles)
+  for (const file of doc.files) {
+    const entry = expected.get(file?.url)
+    check(entry && file.bytes===entry.bytes && file.sha256===entry.sha256, 'Manifest mismatch')
+    expected.delete(file.url)
+    for (const field of Object.keys(platforms)) {
+      check(Object.hasOwn(file,field) && file[field]===entry[field], 'Platform mismatch')
+    }
+    const sig = file.signature
+    const signature = typeof sig==='string' && sig.length===88 && Buffer.from(sig,'base64')
+    check(signature && signature.length===64 && signature.toString('base64')===sig &&
+      verify(null,Buffer.from(entry.sha256,'hex'),key,signature), 'File signature verification failed')
+  }
 }
 
 async function publish(env, request = fetch, sleep = pause) {
@@ -203,10 +222,12 @@ async function publish(env, request = fetch, sleep = pause) {
     batch = await api('/' + batch.id + '/publish')
     batchFiles = verifyFiles(batch.files,batchFiles)
   }
-  check(batch.status === 'published' && /^[a-z0-9-]+$/.test(batch.project) &&
+  check(batch.status === 'published' && batch.version===version &&
+    ['stable','preview','none'].includes(batch.channel) && (!channel || batch.channel===channel) &&
+    typeof batch.project==='string' && /^[a-z0-9-]+$/.test(batch.project) &&
     /^[A-Za-z0-9_+.-]+$/.test(version) && batch.url === '/' + batch.project + '/' + version + '/',
     'Release not confirmed')
-  await verifyPublication(batch,batchFiles,version,channel,env['INPUT_PUBLIC-KEY'],request,server.origin,sleep)
+  await verifyPublication(batch,batchFiles,env['INPUT_PUBLIC-KEY'],request,server.origin,sleep)
   const url = server.origin + batch.url
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT,'url=' + url + '\n')
   console.log('Published ' + files.length + ' file(s) at ' + url)

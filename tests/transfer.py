@@ -163,21 +163,19 @@ def removal(d, s, key):
     (data/'signing.key').rename(d/'offline')
     s.call(ADMIN+rid, method='DELETE')
     s.call('/xxx/2.0.0/file',expect=410)
-    for suffix in ['/','/file','.json','.sig','.json.sig']:
+    for suffix in ['.sig','.json.sig']:
         s.call('/xxx/latest'+suffix,expect=404)
     assert s.call('/xxx/preview.json')==preview
     editor = s.issue('xxx', permissions=['classify'])['key']
     def retry():
         return s.call('/api/v1/versions/1.0.0/channel', {'channel':'stable'}, 'PUT', key=editor)
     result = retry()
-    assert result['changed'] is False and result['latest'] is None, result
+    assert result['changed'] is False and result['latest']=='1.0.0', result
     assert result['preview']==preview['version']
-    (d/'offline').rename(data/'signing.key')
-    until(lambda: 'version' in s.call('/xxx/latest.json',expect=(200,404)), 15)
     new = s.call('/xxx/latest.json')
-    assert new['version']=='1.0.0' and new['sequence']>old['sequence']
-    assert retry()['latest']==new['version']
-    assert s.call('/xxx/latest.json.sig')['key_id']==new['key_id']
+    assert old['version']=='2.0.0' and new['version']=='1.0.0'
+    assert new==s.call('/xxx/1.0.0/manifest.json')
+    (d/'offline').rename(data/'signing.key')
     conn = http.client.HTTPConnection(s.host, timeout=5)
     conn.request('GET', '/xxx/latest/file')
     response = conn.getresponse()
@@ -197,4 +195,4 @@ if __name__=='__main__':
             removal(site, client, token)
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(idle, [False,True]))
-    print('Batch rollback, Range, upload limits, deferred signatures and HTTP/TLS send timeout OK')
+    print('Batch rollback, Range, upload limits, offline pointer updates and HTTP/TLS send timeout OK')

@@ -12,7 +12,7 @@ def fresh_schema(d):
     cli(d,'init','--username','custom',password=PASSWORD)
     path=d/'data'/'distribution.sqlite3'
     with sqlite3.connect(path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()==(3,)
+        assert db.execute('PRAGMA user_version').fetchone()==(4,)
         assert db.execute('PRAGMA application_id').fetchone()==(0x444E3744,)
         assert [row[1] for row in db.execute('PRAGMA table_info(signing)')]==['id','public_key']
         assert {r[1] for r in db.execute('PRAGMA table_info(download_stats)')} == {
@@ -47,7 +47,7 @@ def fresh_schema(d):
         s.login(username='custom')
         assert s.call('/admin/api/projects')[0]['name']=='Keep'
         assert b'Keep' in s.call('/') and b'Remove' not in s.call('/')
-    for app,version in [(0,3),(0x444E3744,4)]:
+    for app,version in [(0,4),(0x444E3744,5)]:
         with sqlite3.connect(path) as db:
             db.execute('PRAGMA application_id='+str(app))
             db.execute('PRAGMA user_version='+str(version))

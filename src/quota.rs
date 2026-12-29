@@ -1,7 +1,7 @@
 //! Plan whole-version reclamation against one catalog transaction.
 use crate::{
     store::*,
-    versions::{after_removal, semver},
+    versions::{recalculate, semver},
 };
 use axum::{
     Json,
@@ -179,7 +179,7 @@ pub async fn storage(
         )?;
         if !victims.is_empty() {
             erase(db, &project, &victims, "admin")?;
-            after_removal(db, &s.server, &project)?;
+            recalculate(db, &project)?;
         }
         event(db, "admin", "storage_policy", &project)?;
         Ok(json!({"ok":true}))

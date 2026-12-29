@@ -72,7 +72,7 @@ pub async fn classify(
                 "UPDATE releases SET channel=? WHERE id=?",
                 params![channel, id],
             )?;
-            refresh_release(db, &s.server, &id, true)?;
+            recalculate(db, &project)?;
             event(
                 db,
                 &grant.owner,
@@ -82,7 +82,7 @@ pub async fn classify(
         }
         let target = |name: &str| {
             db.query_row(
-                "SELECT CASE WHEN document IS NOT NULL AND signature IS NOT NULL THEN target END
+                "SELECT target
                  FROM pointers WHERE project=? AND name=?",
                 params![project, name],
                 |row| row.get::<_, Option<String>>(0),
@@ -113,22 +113,28 @@ pub(crate) fn candidates(db: &Connection, project: &str) -> Result<Vec<Candidate
         "SELECT version,channel FROM releases WHERE project=? AND status='published'
         AND channel!='none' ORDER BY updated,version",
     )?;
-    let mut rows = st.query([project])?;
+    let releases = st
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ranked(releases))
+}
+pub(crate) fn ranked(releases: impl IntoIterator<Item = (String, String)>) -> Vec<Candidate> {
     let mut list = Vec::new();
-    while let Some(row) = rows.next()? {
-        let version: String = row.get(0)?;
-        if let Some(rank) = semver(&version) {
+    for (version, channel) in releases {
+        if channel != "none"
+            && let Some(rank) = semver(&version)
+        {
             list.push(Candidate {
                 version,
                 rank,
-                stable: row.get::<_, String>(1)? == "stable",
+                stable: channel == "stable",
             });
         }
     }
     list.sort_by(|a, b| b.rank.cmp_precedence(&a.rank));
-    Ok(list)
+    list
 }
-fn eligible(name: &str, v: &Candidate) -> bool {
+pub(crate) fn eligible(name: &str, v: &Candidate) -> bool {
     name == "preview" || (name == "latest" && v.stable)
 }
 
@@ -156,10 +162,7 @@ pub fn recalculate(db: &Connection, project: &str) -> Result<()> {
         }
         db.execute(
             "INSERT INTO pointers(project,name,locked,target) VALUES(?,?,?,?)
-            ON CONFLICT(project,name) DO UPDATE SET locked=excluded.locked,target=excluded.target,
-               document=CASE WHEN target IS excluded.target THEN document END,
-               signature=CASE WHEN target IS excluded.target THEN signature END,
-               expires=CASE WHEN target IS excluded.target AND locked IS excluded.locked THEN expires ELSE 0 END",
+            ON CONFLICT(project,name) DO UPDATE SET locked=excluded.locked,target=excluded.target",
             params![
                 project,
                 name,
@@ -168,52 +171,6 @@ pub fn recalculate(db: &Connection, project: &str) -> Result<()> {
             ],
         )?;
     }
-    Ok(())
-}
-
-pub fn refresh_release(
-    db: &Connection,
-    server: &crate::config::Server,
-    id: &str,
-    published: bool,
-) -> Result<()> {
-    let project: String = db.query_row("SELECT project FROM releases WHERE id=?", [id], |r| {
-        r.get(0)
-    })?;
-    if !published {
-        return after_removal(db, server, &project);
-    }
-    recalculate(db, &project)?;
-    crate::signing::sign(db, server, &project, Some(id))
-}
-
-// Never expose a new target with an old signature. Keep the sequence for renewal.
-pub fn after_removal(db: &Connection, server: &crate::config::Server, project: &str) -> Result<()> {
-    recalculate(db, project)?;
-    // A compatible fallback can be removed without moving the project-wide pointer.
-    // Hide it before the signing savepoint so even a failed renewal cannot serve it.
-    let affected=db.execute("DELETE FROM resolutions WHERE project=?1 AND NOT EXISTS(
-        SELECT 1 FROM releases r WHERE r.project=?1 AND r.version=resolutions.version AND r.status='published')",[project])?;
-    if affected > 0 {
-        db.execute("UPDATE pointers SET expires=0 WHERE project=?", [project])?;
-    }
-    if affected == 0
-        && !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pointers WHERE project=? AND (document IS NULL OR expires=0))",
-            [project],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Ok(());
-    }
-    // A failure partway through signing must not undo the removal or leave
-    // partially updated pointers. expires=0 lets the renewal task retry.
-    db.execute_batch("SAVEPOINT sign_after_removal")?;
-    if let Err(error) = crate::signing::sign(db, server, project, None) {
-        db.execute_batch("ROLLBACK TO sign_after_removal")?;
-        eprintln!("pointer signing deferred for {project}: {}", error.1);
-    }
-    db.execute_batch("RELEASE sign_after_removal")?;
     Ok(())
 }
 
@@ -274,7 +231,6 @@ pub async fn pin(
             params![project, name, version],
         )?;
         recalculate(db, &project)?;
-        crate::signing::sign(db, &s.server, &project, None)?;
         event(
             db,
             "admin",

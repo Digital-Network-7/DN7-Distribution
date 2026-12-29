@@ -77,11 +77,7 @@ fn validate(batch: &mut Batch) -> Result<u64> {
             || f.path
                 .split('/')
                 .any(|p| p.is_empty() || p.len() > 255 || matches!(p, "." | ".."))
-            || f.sha256.len() != 64
-            || !f
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !crate::signing::valid_digest(&f.sha256)
         {
             return Err(BAD);
         }
@@ -197,11 +193,11 @@ pub async fn set_platform(
         if grant.project.is_some() {
             return Err(DENIED);
         }
-        let (path, status, project): (String, String, String) = db.query_row(
-            "SELECT f.path,r.status,r.project FROM files f JOIN releases r ON f.release=r.id
+        let (path, status): (String, String) = db.query_row(
+            "SELECT f.path,r.status FROM files f JOIN releases r ON f.release=r.id
              WHERE r.id=? AND f.id=?",
             params![id, file],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if status != "published" {
             return Err(CONFLICT);
@@ -212,7 +208,6 @@ pub async fn set_platform(
             params![os, arch, file],
         )? != 0;
         if changed {
-            crate::signing::sign(db, &s.server, &project, Some(&id))?;
             event(
                 db,
                 &grant.owner,
@@ -588,13 +583,16 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
             return Err(CONFLICT);
         }
         touch_pending(db, &id)?;
-        Ok(Some(expected(db, &id)?))
+        Ok(Some((
+            expected(db, &id)?,
+            crate::signing::public_bytes(db)?,
+        )))
     })?;
-    let _guard = if let Some(files) = files {
+    let _guard = if let Some((files, public)) = files {
         let root = s.store.root.clone();
         let batch = id.clone();
         // The blocking worker retains the lock even if the HTTP request is cancelled.
-        let held = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (held, signed) = tokio::task::spawn_blocking(move || -> Result<_> {
             let src = root.join("staging").join(&batch);
             let dest = root.join("releases").join(&batch);
             if src.try_exists()? {
@@ -609,7 +607,8 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
             }
             sync_dir(&root.join("releases"))?;
             sync_dir(&root.join("staging"))?;
-            Ok(guard)
+            let signer = crate::signing::Signer::open(&root, &public)?;
+            Ok((guard, signer.sign_files(files)?))
         })
         .await
         .map_err(|_| INTERNAL)??;
@@ -628,7 +627,8 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
                 params![now(), id,project],
                 |r| r.get(0),
             )?;
-            crate::versions::refresh_release(db,&s.server,&id,true)?;
+            crate::signing::save(db,&id,&signed)?;
+            crate::versions::recalculate(db,&project)?;
             event(db, &g.owner, "published", &url)
         })?;
         held
@@ -679,7 +679,11 @@ async fn remove(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Repl
             "UPDATE releases SET status='removed',purge=1,updated=? WHERE id=?",
             params![now(), id],
         )?;
-        crate::versions::refresh_release(db, &s.server, &id, false)?;
+        let project: String =
+            db.query_row("SELECT project FROM releases WHERE id=?", [&id], |r| {
+                r.get(0)
+            })?;
+        crate::versions::recalculate(db, &project)?;
         event(db, &g.owner, "removed", &id)?;
         Ok(Json(json!({"ok":true})))
     })

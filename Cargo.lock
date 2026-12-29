@@ -290,13 +290,14 @@ dependencies = [
 
 [[package]]
 name = "dn7-distribution"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arc-swap",
  "argon2",
  "async-stream",
  "axum",
  "axum-server",
+ "base64ct",
  "fs2",
  "futures-util",
  "getrandom 0.4.4",

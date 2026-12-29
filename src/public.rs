@@ -1,5 +1,6 @@
 use crate::{
     download::{self, FileInfo},
+    filters::{Artifact, Files, Pointer, Selection},
     store::*,
 };
 use axum::{
@@ -43,16 +44,15 @@ enum Page {
 struct Project {
     versions: Vec<Row>,
     removed: std::collections::HashSet<String>,
-    pointers: BTreeMap<String, String>,
+    pointers: BTreeMap<String, Pointer>,
     releases: BTreeMap<String, Release>,
 }
 struct Release {
     stamp: i64,
-    files: BTreeMap<String, FileInfo>,
+    files: Files,
 }
 pub struct Catalog {
-    filters: crate::filters::Index,
-    metadata: BTreeMap<String, axum::body::Bytes>,
+    keys: axum::body::Bytes,
     pub purge: Vec<(String, Option<i64>)>,
     config: Settings,
     index: Vec<Row>,
@@ -62,8 +62,9 @@ pub struct Catalog {
 impl Catalog {
     pub fn load(db: &rusqlite::Connection) -> Result<Self> {
         let mut catalog = Self {
-            metadata: BTreeMap::new(),
-            filters: crate::filters::load(db)?,
+            keys: serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]})
+                .to_string()
+                .into(),
             config: settings(db)?,
             purge: Vec::new(),
             index: Vec::new(),
@@ -83,10 +84,10 @@ impl Catalog {
             });
         }
         let mut q = db.prepare(
-            "SELECT r.project,r.version,r.id,r.updated,f.path,f.id,f.bytes,f.sha256,r.channel
+            "SELECT r.project,r.version,r.id,r.updated,f.path,f.id,f.bytes,f.sha256,r.channel,f.os,f.arch,f.signature
              FROM releases r JOIN projects p ON p.slug=r.project JOIN files f ON f.release=r.id
              WHERE p.enabled=1 AND r.status='published' AND f.ready=1
-             ORDER BY r.updated DESC,r.version DESC",
+             ORDER BY r.updated DESC,r.version DESC,f.path",
         )?;
         let mut rows = q.query([])?;
         while let Some(r) = rows.next()? {
@@ -95,6 +96,7 @@ impl Catalog {
             let version: String = r.get(1)?;
             let stamp = r.get(3)?;
             let channel: String = r.get(8)?;
+            let base = format!("/{slug}/{}", encode(&version));
             let release = project.releases.entry(version).or_insert_with_key(|name| {
                 project.versions.push(Row {
                     name: name.clone(),
@@ -104,13 +106,14 @@ impl Catalog {
                 });
                 Release {
                     stamp,
-                    files: BTreeMap::new(),
+                    files: Files::default(),
                 }
             });
             let path: String = r.get(4)?;
             let name = path.rsplit('/').next().ok_or(INTERNAL)?.to_owned();
-            release.files.insert(
-                path,
+            let item = Artifact::new(
+                &base,
+                &path,
                 FileInfo {
                     release: r.get::<_, String>(2)?.into(),
                     id: r.get(5)?,
@@ -118,20 +121,39 @@ impl Catalog {
                     digest: r.get(7)?,
                     name,
                 },
+                r.get(9)?,
+                r.get(10)?,
+                r.get::<_, Vec<u8>>(11)?.try_into().map_err(|_| INTERNAL)?,
             );
+            release.files.insert(path, item);
         }
-        let mut pointers =
-            db.prepare("SELECT project,name,target FROM pointers WHERE target IS NOT NULL AND document IS NOT NULL AND signature IS NOT NULL")?;
-        for row in pointers.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
-            let item = row?;
-            if let Some(p) = catalog.projects.get_mut(&item.0) {
-                p.pointers.insert(item.1, item.2);
+        let mut pointers = db.prepare(
+            "SELECT project,name,target,locked IS NOT NULL FROM pointers WHERE target IS NOT NULL",
+        )?;
+        let mut cursor = pointers.query([])?;
+        while let Some(row) = cursor.next()? {
+            if let Some(project) = catalog.projects.get_mut(&row.get::<_, String>(0)?) {
+                project
+                    .pointers
+                    .insert(row.get(1)?, Pointer::new(row.get(2)?, row.get(3)?));
+            }
+        }
+        for project in catalog.projects.values_mut() {
+            // Reverse the directory order to match the SQL tie-breaker (updated, version).
+            let options = crate::versions::ranked(
+                project
+                    .versions
+                    .iter()
+                    .rev()
+                    .map(|row| (row.name.clone(), row.title.clone())),
+            );
+            for v in options {
+                let files = &project.releases.get(&v.version).ok_or(INTERNAL)?.files;
+                for (name, pointer) in &mut project.pointers {
+                    if crate::versions::eligible(name, &v) {
+                        pointer.consider(&v.version, files);
+                    }
+                }
             }
         }
         let mut deleted =
@@ -152,28 +174,6 @@ impl Catalog {
         let mut cursor = pending.query([])?;
         while let Some(r) = cursor.next()? {
             catalog.purge.push((r.get(1)?, Some(r.get(0)?)));
-        }
-        let key =
-            serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]}).to_string();
-        catalog
-            .metadata
-            .insert(".well-known/dn7-distribution.json".into(), key.into());
-        let mut docs = db.prepare(
-            "SELECT r.project || '/' || r.version || '/manifest',m.document,m.signature
-            FROM releases r JOIN projects p ON p.slug=r.project JOIN manifests m ON m.release=r.id
-            WHERE p.enabled=1 AND r.status='published'
-            UNION ALL SELECT t.project || '/' || t.name,t.document,t.signature FROM pointers t
-            JOIN projects p ON p.slug=t.project WHERE p.enabled=1 AND t.target IS NOT NULL AND t.document IS NOT NULL AND t.signature IS NOT NULL",
-        )?;
-        let mut cursor = docs.query([])?;
-        while let Some(r) = cursor.next()? {
-            let name: String = r.get(0)?;
-            let sig = axum::body::Bytes::from(r.get::<_, String>(2)?);
-            catalog
-                .metadata
-                .insert(format!("{name}.json"), r.get::<_, String>(1)?.into());
-            catalog.metadata.insert(format!("{name}.sig"), sig.clone());
-            catalog.metadata.insert(format!("{name}.json.sig"), sig);
         }
         Ok(catalog)
     }
@@ -198,8 +198,9 @@ impl Catalog {
         if !is_dir {
             return release
                 .files
+                .by_path
                 .get(&prefix)
-                .cloned()
+                .map(|file| file.info.clone())
                 .map(Page::File)
                 .ok_or(MISSING);
         }
@@ -207,7 +208,8 @@ impl Catalog {
             prefix.push('/');
         }
         let mut children = BTreeMap::new();
-        for (path, file) in release.files.range(prefix.clone()..) {
+        for (path, entry) in release.files.by_path.range(prefix.clone()..) {
+            let file = &entry.info;
             let Some(rest) = path.strip_prefix(&prefix) else {
                 break;
             };
@@ -377,33 +379,50 @@ pub async fn browse(
     let (config, page) = {
         let current = s.catalog.load();
         let snapshot = current.as_ref().ok_or(INTERNAL)?;
-        if !is_dir && let Some(original) = snapshot.metadata.get(&parts.join("/")) {
-            let doc = if uri.query().is_some_and(|q| !q.is_empty()) && parts[0] != ".well-known" {
-                let file = parts.last().ok_or(MISSING)?;
-                let target = if parts.len() == 3 {
-                    parts[1].as_str()
-                } else {
-                    file.split('.').next().ok_or(MISSING)?
-                };
-                snapshot.filters.select(&parts[0], target, file, &uri)?
-            } else {
-                original.clone()
-            };
-            return Ok((
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
-                doc,
-            )
-                .into_response());
+        if !is_dir {
+            match parts.as_slice() {
+                [root, file] if root == ".well-known" && file == "dn7-distribution.json" => {
+                    return Ok((
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        snapshot.keys.clone(),
+                    )
+                        .into_response());
+                }
+                [slug, file] if matches!(file.as_str(), "latest.json" | "preview.json") => {
+                    let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                    let selection = Selection::parse(&uri)?;
+                    let name = file.strip_suffix(".json").ok_or(MISSING)?;
+                    let version = project
+                        .pointers
+                        .get(name)
+                        .ok_or(MISSING)?
+                        .select(&selection)?;
+                    let release = project.releases.get(version).ok_or(MISSING)?;
+                    return release.files.respond(version, &selection);
+                }
+                [slug, version, file]
+                    if file == "manifest.json"
+                        && !matches!(version.as_str(), "latest" | "preview") =>
+                {
+                    let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                    if project.removed.contains(version) {
+                        return Err(Error(axum::http::StatusCode::GONE, "release removed"));
+                    }
+                    let release = project.releases.get(version).ok_or(MISSING)?;
+                    return release.files.respond(version, &Selection::parse(&uri)?);
+                }
+                _ => {}
+            }
         }
         if let [slug, name, ..] = parts.as_slice()
             && let Some(suffix) = path.splitn(4, '/').nth(3)
-            && let Some(target) = snapshot
+            && let Some(pointer) = snapshot
                 .projects
                 .get(slug)
                 .and_then(|p| p.pointers.get(name))
         {
             // Segments have been validated. Keep path escaping, directory slash and query intact.
-            let mut location = format!("/{}/{}/{}", slug, encode(target), suffix);
+            let mut location = format!("/{}/{}/{}", slug, encode(&pointer.target), suffix);
             if let Some(query) = uri.query() {
                 location.push('?');
                 location.push_str(query);
