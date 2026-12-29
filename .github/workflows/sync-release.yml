@@ -1,0 +1,50 @@
+name: Sync GitHub Releases to dist.dn7.cn
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      DN7_DISTRIBUTION_KEY:
+        required: true
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub Release tag to sync
+        required: true
+        type: string
+  push:
+    branches: [main]
+    paths: ['.github/distribution-backfill.txt']
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'Digital-Network-7/DN7-Distribution'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: dist-sync-${{ inputs.tag || github.event.release.tag_name || 'backfill' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify and publish the original Linux assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          BACKFILL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          DN7_DISTRIBUTION_KEY: ${{ secrets.DN7_DISTRIBUTION_KEY }}
+          DN7_PUBLIC_KEY: '0cb1d2202aefcf160317b9270706db522a0d50eff73bd68adfc89c3a0690f412'
+        run: node scripts/sync-release.cjs

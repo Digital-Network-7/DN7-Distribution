@@ -26,6 +26,12 @@
 
 容器部署时将校验通过的原文件复制进镜像，切换前确认镜像内程序的 SHA-256 与发布说明一致。记录版本标签、架构和摘要。分支构建和临时 CI 产物仅用于测试。
 
+## 同步到下载站
+
+本仓库完成 Linux Release 发布后会调用[同步流程](../.github/workflows/sync-release.yml)。手动发布的 Release 也会触发同步。流程从 GitHub Release 下载 `x86_64` 和 `aarch64` 两个原件，校验大小和 SHA-256 后一起上传到 [dn7-distribution](https://dist.dn7.cn/dn7-distribution/)，再用固定公钥验证站点签名和清单。同步不触发服务器部署或清理。
+
+在仓库的 Actions secrets 中配置 `DN7_DISTRIBUTION_KEY`，仅授予该项目上传和发布权限。站点轮换签名密钥时需核对并更新流程中的 `DN7_PUBLIC_KEY`。单个版本重试可在 Actions 的「Sync GitHub Releases to dist.dn7.cn」选择「Run workflow」，填入已发布标签。向 main 推送[补传清单](../.github/distribution-backfill.txt)的变更时，会按文件顺序同步列出的版本。
+
 ## 部署验收与旧版本清理
 
 每次切换生产版本，**验收通过后自动清理，无需再次确认**。服务器只保留当前运行的正式版本。仅发布 GitHub Release 不触发服务器清理。

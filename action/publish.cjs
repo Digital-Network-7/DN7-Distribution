@@ -93,6 +93,7 @@ async function verifyPublication(batch, entries, version, channel, pinned, reque
 
 async function publish(env, request = fetch, sleep = pause) {
   const server = new URL(env.INPUT_SERVER)
+  const expectedProject = env['INPUT_EXPECTED-PROJECT']
   const key = env['INPUT_API-KEY']
   const version = env.INPUT_VERSION
   const channel = env.INPUT_CHANNEL || undefined
@@ -117,7 +118,13 @@ async function publish(env, request = fetch, sleep = pause) {
             : { 'Content-Type':'application/json' }) },
           body: stream || JSON.stringify(suffix ? {} : { version,files,channel })
         })
-        if (response.ok) return await response.json()
+        if (response.ok) {
+          const value = await response.json()
+          if (expectedProject && (!suffix || suffix.endsWith('/publish'))) {
+            check(value.project === expectedProject, 'The key belongs to another project')
+          }
+          return value
+        }
         if (!suffix && response.status === 409) {
           const conflict = await response.json().catch(() => null)
           check(conflict?.error === 'pending_manifest_conflict' && validId(conflict.pending_id),
@@ -171,3 +178,4 @@ if (require.main === module) publish(process.env).catch(e => {
   process.exitCode = 1
 })
 module.exports = publish
+module.exports.PublishError = PublishError

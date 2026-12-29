@@ -52,7 +52,9 @@ jobs:
           python3 -B tests/transfer.py
       - name: Publish through the local Action over HTTPS
         if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'
-        run: BIN=target/release/dn7-distribution python3 -B tests/action.py
+        run: |
+          node --test tests/sync-release.cjs
+          BIN=target/release/dn7-distribution python3 -B tests/action.py
       - name: Browser smoke test from a clean directory
         if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'pinned'
         run: |

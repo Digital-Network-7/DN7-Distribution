@@ -10,6 +10,9 @@ inputs:
   version:
     description: Immutable version, usually the release tag
     required: true
+  expected-project:
+    description: Optional project slug to check before uploading or publishing files
+    required: false
   public-key:
     description: Optional pinned Ed25519 public key (64 lowercase hex digits)
     required: false

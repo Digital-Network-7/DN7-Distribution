@@ -116,3 +116,14 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --repo "$GITHUB_REPOSITORY" \
             --title "DN7 Distribution $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # Releases created with GITHUB_TOKEN do not trigger another release event.
+  sync:
+    needs: publish
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sync-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      DN7_DISTRIBUTION_KEY: ${{ secrets.DN7_DISTRIBUTION_KEY }}

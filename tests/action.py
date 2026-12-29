@@ -27,10 +27,11 @@ def test(d):
         origin='https://'+s.host
         workspace=d/'workspace'
         workspace.mkdir()
-        def run(ok=True, pattern='dist/**', server=origin, version='v1', script=ACTION, replace=False, channel="", pinned=""):
+        def run(ok=True, pattern='dist/**', server=origin, version='v1', script=ACTION, replace=False, channel="", pinned="", expected=""):
             env={**os.environ,'GITHUB_WORKSPACE':str(workspace),'GITHUB_OUTPUT':str(d/'out'),
                  'NODE_EXTRA_CA_CERTS':str(d/'cert.pem'),'INPUT_API-KEY':token['key'],
-                 'INPUT_REPLACE-PENDING':str(replace).lower(),'INPUT_FILES':pattern,'INPUT_SERVER':server,'INPUT_VERSION':version,'INPUT_CHANNEL':channel,'INPUT_PUBLIC-KEY':pinned}
+                 'INPUT_REPLACE-PENDING':str(replace).lower(),'INPUT_FILES':pattern,'INPUT_SERVER':server,'INPUT_VERSION':version,'INPUT_CHANNEL':channel,'INPUT_PUBLIC-KEY':pinned,
+                 'INPUT_EXPECTED-PROJECT':expected}
             p=subprocess.run(['node',str(script)],cwd=workspace,env=env,timeout=35,capture_output=True,text=True)
             assert token['key'] not in p.stdout+p.stderr
             assert (p.returncode==0)==ok, p.stdout+p.stderr
@@ -41,7 +42,12 @@ def test(d):
             file.write_text(path)
         run(False,server='http://'+s.host)
         run(script=Path(__file__).with_name('backoff.cjs').resolve(),version='backoff')
-        run(script=Path(__file__).with_name('drop-response.cjs').resolve())
+        run(False,expected='wrong-project')
+        batch,=s.call('/admin/api/releases')
+        assert batch['status']=='pending'
+        detail=s.call('/api/v1/releases/'+batch['id'],key=token['key'])
+        assert not any(f['ready'] for f in detail['files'])
+        run(script=Path(__file__).with_name('drop-response.cjs').resolve(),expected='xxx')
         run(pinned=s.call('/.well-known/dn7-distribution.json')['keys'][0]['public_key'])
         run(False,pinned='0'*64)
         run(False,script=Path(__file__).with_name('tamper.cjs').resolve())
