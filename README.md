@@ -9,15 +9,15 @@ A self-contained software download site with an embedded admin console, project-
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. For example, on x86_64 run
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.1-linux-x86_64
-./dn7-distribution-v0.1.1-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.2-linux-x86_64
+./dn7-distribution-v0.1.2-linux-x86_64
 ```
 
 On first launch, set the password for `admin`. The server starts automatically on `127.0.0.1:8080`. Subsequent launches reuse `config.toml` and `data/` beside the executable, even when started from another directory. Edit `server.listen` in that file to change the port.
 
 ## Build from source or use an explicit configuration
 
-Skip `init` for an existing site.
+Skip `init` for an existing site. When upgrading from v0.1.1 or earlier, read the [project schema change](deploy/README.md#项目字段变更) before starting the new binary.
 
 Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database with schema v1 and generates a site signing key. The default data directory is `data/` beside the configuration file.
 
@@ -34,7 +34,7 @@ Initialize once with a 12–256 byte password entered at the prompt or via stand
 
 Open [the admin console](http://127.0.0.1:8080/admin/), create a project such as `xxx` and upload files under `v1.0.0`. Visit [the public directory](http://127.0.0.1:8080/) to download them. Visitors share one URL across 21 locales with an English fallback. Downloads support HEAD, single byte ranges, SHA-256 and configurable bandwidth and concurrency limits. Default download limits are 100 Mbps site-wide, 30 Mbps shared by each IP and 24 Mbps per connection. Set the limit to 0 for unlimited bandwidth.
 
-The console is in Chinese. Use 项目 for projects, 手动发布 to publish manually, 管理 Key for project keys and 设置 for settings. Manual hashing requires HTTPS or loopback and supports up to 512 MiB per file. The streaming API supports up to 64 GiB per file. Disabled projects hide existing downloads. Removing a release reserves its version permanently.
+The console is in Chinese. Use 项目 for projects, 手动发布 to publish manually, 管理 Key for project keys and 设置 for settings. Manual hashing requires HTTPS or loopback and supports up to 512 MiB per file. The streaming API supports up to 64 GiB per file. Disabled projects hide existing downloads. Removing a release reserves its version for the life of the project. Projects require a directory path and a description. To permanently delete a project, choose 编辑项目 → 删除项目, type the directory path and confirm. Keys, versions, files and project statistics are removed. The path can be reused. Site totals and audit history are retained.
 
 ## Automate publication
 

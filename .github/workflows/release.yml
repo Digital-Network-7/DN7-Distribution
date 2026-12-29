@@ -107,6 +107,8 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
+            echo "已有站点升级前请备份数据并阅读[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#项目字段变更)。从 v0.1.1 或更早版本升级需要先移除旧项目描述列。"
+            echo
             echo '### SHA-256'
             echo '```text'
             sha256sum "${files[@]}"

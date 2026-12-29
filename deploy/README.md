@@ -38,6 +38,23 @@
 
 清理后如需回退，按[服务器版本来源](#服务器版本来源)从 GitHub Releases 重新下载并校验目标版本。
 
+## 项目字段变更
+
+v0.1.2 新站直接使用精简后的 v1 表结构。旧站的 `projects.name` 在界面中显示为「描述」，原可选列 `projects.description` 已移除。服务拒绝直接打开含旧列的数据库，不会自动修改数据。
+
+从 v0.1.1 或更早版本升级，先停服并备份整个数据目录，确认可以恢复。在副本中验证后，才对停服的原库执行同样的操作。仅当 `PRAGMA table_info(projects)` 确认存在旧列，且旧列内容已获准删除时执行下列 SQL。使用支持 `DROP COLUMN` 的 SQLite。
+
+```sql
+PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+ALTER TABLE projects DROP COLUMN description;
+COMMIT;
+PRAGMA integrity_check;
+PRAGMA foreign_key_check;
+```
+
+完整性检查应返回 `ok`，外键检查应返回空集。核对项目路径、描述和其他数据后再启动新版本。回退到旧程序需要匹配的旧表结构，切勿将旧快照直接覆盖到已有新写入的站点上。
+
 ## Linux 服务
 
 准备无登录权限的 `dn7` 用户和组。将二进制安装为 `/usr/local/bin/dn7-distribution`，将选定的配置放入 `/etc/dn7/site.toml`。限制私钥和数据目录的读写权限。以 root 完成以下首次安装步骤。
