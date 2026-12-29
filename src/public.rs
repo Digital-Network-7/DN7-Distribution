@@ -5,12 +5,18 @@ use crate::{
 };
 use axum::{
     Extension,
+    body::Bytes,
     extract::State,
     http::{HeaderMap, Method},
     response::{Html, IntoResponse, Response},
 };
+use hashlink::LruCache;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::BTreeMap,
+    fmt::Write,
+    sync::{Arc, Mutex},
+};
 
 pub fn encode(name: &str) -> String {
     const SET: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
@@ -27,7 +33,7 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Row {
     name: String,
     title: String,
@@ -36,7 +42,7 @@ struct Row {
     digest: String,
 }
 enum Page {
-    Dir(Vec<Row>),
+    Dir(Bytes),
     File(FileInfo),
 }
 
@@ -51,24 +57,30 @@ struct Release {
     stamp: i64,
     files: Files,
 }
-pub struct Catalog {
-    keys: axum::body::Bytes,
-    pub purge: Vec<(String, Option<i64>)>,
-    config: Settings,
-    pub(crate) api_limits: crate::api_limits::ApiLimits,
+const MAX_PAGES: usize = 64;
+const MAX_PAGE_BYTES: usize = 128 * 1024;
+
+// The directory and file index can outlive a settings-only snapshot.
+struct CatalogData {
+    keys: Bytes,
+    purge: Vec<(String, Option<i64>)>,
     index: Vec<Row>,
     projects: BTreeMap<String, Project>,
 }
 
-impl Catalog {
-    pub fn load(db: &rusqlite::Connection, previous: Option<&Self>) -> Result<Self> {
-        let config = settings(db)?;
+pub struct Catalog {
+    data: Arc<CatalogData>,
+    config: Settings,
+    pub(crate) api_limits: crate::api_limits::ApiLimits,
+    pages: Mutex<LruCache<String, Bytes>>,
+}
+
+impl CatalogData {
+    fn load(db: &rusqlite::Connection) -> Result<Self> {
         let mut catalog = Self {
             keys: serde_json::json!({"format":1,"keys":[crate::signing::public_key(db)?]})
                 .to_string()
                 .into(),
-            api_limits: crate::api_limits::ApiLimits::new(&config, previous.map(|p| &p.api_limits)),
-            config,
             purge: Vec::new(),
             index: Vec::new(),
             projects: BTreeMap::new(),
@@ -180,6 +192,49 @@ impl Catalog {
         }
         Ok(catalog)
     }
+}
+
+impl Catalog {
+    fn new(config: Settings, data: Arc<CatalogData>, previous: Option<&Self>) -> Self {
+        Self {
+            api_limits: crate::api_limits::ApiLimits::new(&config, previous.map(|p| &p.api_limits)),
+            data,
+            config,
+            pages: Mutex::new(LruCache::new(MAX_PAGES)),
+        }
+    }
+
+    pub fn load(db: &rusqlite::Connection, previous: Option<&Self>) -> Result<Self> {
+        Ok(Self::new(
+            settings(db)?,
+            Arc::new(CatalogData::load(db)?),
+            previous,
+        ))
+    }
+
+    pub fn with_settings(&self, db: &rusqlite::Connection) -> Result<Self> {
+        Ok(Self::new(settings(db)?, Arc::clone(&self.data), Some(self)))
+    }
+
+    pub fn purge(&self) -> &[(String, Option<i64>)] {
+        &self.data.purge
+    }
+
+    // Cache only the root and known project listings. Never hold the LRU lock
+    // while escaping text, rendering HTML or sending a response.
+    fn directory(&self, key: &str, segments: &[String], rows: &[Row]) -> Result<Bytes> {
+        if let Some(hit) = self.pages.lock().map_err(|_| INTERNAL)?.get(key).cloned() {
+            return Ok(hit);
+        }
+        let body = Bytes::from(render(&self.config, segments, rows));
+        if body.len() <= MAX_PAGE_BYTES {
+            self.pages
+                .lock()
+                .map_err(|_| INTERNAL)?
+                .insert(key.to_owned(), body.clone());
+        }
+        Ok(body)
+    }
 
     fn query(
         &self,
@@ -194,12 +249,15 @@ impl Catalog {
 
     fn lookup(&self, segments: &[String], is_dir: bool) -> Result<Page> {
         if segments.is_empty() {
-            return Ok(Page::Dir(self.index.clone()));
+            return self
+                .directory("", segments, &self.data.index)
+                .map(Page::Dir);
         }
-        let project = self.projects.get(&segments[0]).ok_or(MISSING)?;
+        let project = self.data.projects.get(&segments[0]).ok_or(MISSING)?;
         if segments.len() == 1 {
             return if is_dir {
-                Ok(Page::Dir(project.versions.clone()))
+                self.directory(&segments[0], segments, &project.versions)
+                    .map(Page::Dir)
             } else {
                 Err(MISSING)
             };
@@ -242,11 +300,13 @@ impl Catalog {
         if children.is_empty() {
             return Err(MISSING);
         }
-        Ok(Page::Dir(children.into_values().collect()))
+        let rows: Vec<_> = children.into_values().collect();
+        Ok(Page::Dir(render(&self.config, segments, &rows).into()))
     }
 }
 
-fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
+fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
+    let icons = crate::assets::ICONS;
     let mut trail = String::new();
     let mut path = String::from("/");
     for name in segments {
@@ -256,7 +316,10 @@ fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
     }
     let mut body = String::new();
     if !segments.is_empty() {
-        body.push_str(r#"<a href="../" class="back"><svg aria-hidden="true"><use href="/assets/directory.svg#up"/></svg> ../ <span data-i18n="parent">Parent directory</span></a>"#)
+        let _ = write!(
+            body,
+            r#"<a href="../" class="back"><svg aria-hidden="true"><use href="{icons}#up"/></svg> ../ <span data-i18n="parent">Parent directory</span></a>"#
+        );
     }
     if rows.is_empty() {
         let (key, label) = if segments.is_empty() {
@@ -266,11 +329,11 @@ fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
         };
         let _ = write!(
             body,
-            r#"<div class="empty"><svg aria-hidden="true"><use href="/assets/directory.svg#folder"/></svg><p data-i18n="{key}">{label}</p></div>"#
+            r#"<div class="empty"><svg aria-hidden="true"><use href="{icons}#folder"/></svg><p data-i18n="{key}">{label}</p></div>"#
         );
     } else {
         body.push_str("<ul id=\"items\">");
-        for r in &rows {
+        for r in rows {
             let (icon, end, attr, meta) = match r.bytes {
                 Some(n) => (
                     match r
@@ -310,7 +373,7 @@ fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
             let link = format!("{path}{}{end}", encode(&r.name));
             let _ = write!(
                 body,
-                r#"<li data-size="{}" data-time="{}"><a{attr} href="{link}"><svg aria-hidden="true"><use href="/assets/directory.svg#{icon}"/></svg><bdi dir="ltr">{name}{end}</bdi><svg class="go" aria-hidden="true"><use href="/assets/directory.svg#{action}"/></svg></a><span class="meta">{meta}</span><time data-time="{}">{}</time>"#,
+                r#"<li data-size="{}" data-time="{}"><a{attr} href="{link}"><svg aria-hidden="true"><use href="{icons}#{icon}"/></svg><bdi dir="ltr">{name}{end}</bdi><svg class="go" aria-hidden="true"><use href="{icons}#{action}"/></svg></a><span class="meta">{meta}</span><time data-time="{}">{}</time>"#,
                 r.bytes.unwrap_or(0),
                 r.stamp,
                 r.stamp,
@@ -328,11 +391,11 @@ fn render(c: &Settings, segments: &[String], rows: Vec<Row>) -> String {
         body.push_str("</ul>")
     }
     let logo = if c.logo.is_empty() {
-        "/assets/dn7.svg"
+        crate::assets::LOGO
     } else {
         &c.logo
     };
-    let template = include_str!("../web/public/index.html");
+    let template = crate::assets::DIRECTORY;
     let mut out = String::with_capacity(template.len() + body.len());
     for part in template.split("{{") {
         if let Some((name, tail)) = part.split_once("}}") {
@@ -390,7 +453,7 @@ pub async fn browse(
             parts.push(name.into_owned());
         }
     }
-    let (config, page) = {
+    let (config, info) = {
         let current = s.catalog.load();
         let snapshot = current.as_ref().ok_or(INTERNAL)?;
         if !is_dir {
@@ -399,14 +462,14 @@ pub async fn browse(
                     return snapshot.query(ip.client_ip, || {
                         Ok((
                             [(axum::http::header::CONTENT_TYPE, "application/json")],
-                            snapshot.keys.clone(),
+                            snapshot.data.keys.clone(),
                         )
                             .into_response())
                     });
                 }
                 [slug, file] if matches!(file.as_str(), "latest.json" | "preview.json") => {
                     return snapshot.query(ip.client_ip, || {
-                        let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                        let project = snapshot.data.projects.get(slug).ok_or(MISSING)?;
                         let selection = Selection::parse(&uri)?;
                         let name = file.strip_suffix(".json").ok_or(MISSING)?;
                         let version = project
@@ -423,7 +486,7 @@ pub async fn browse(
                         && !matches!(version.as_str(), "latest" | "preview") =>
                 {
                     return snapshot.query(ip.client_ip, || {
-                        let project = snapshot.projects.get(slug).ok_or(MISSING)?;
+                        let project = snapshot.data.projects.get(slug).ok_or(MISSING)?;
                         if project.removed.contains(version) {
                             return Err(Error(axum::http::StatusCode::GONE, "release removed"));
                         }
@@ -437,6 +500,7 @@ pub async fn browse(
         if let [slug, name, ..] = parts.as_slice()
             && let Some(suffix) = path.splitn(4, '/').nth(3)
             && let Some(pointer) = snapshot
+                .data
                 .projects
                 .get(slug)
                 .and_then(|p| p.pointers.get(name))
@@ -453,21 +517,67 @@ pub async fn browse(
             )
                 .into_response());
         }
-        (snapshot.config.clone(), snapshot.lookup(&parts, is_dir)?)
-    };
-    match page {
-        Page::Dir(rows) => Ok(Html(render(&config, &parts, rows)).into_response()),
-        Page::File(info) => {
-            download::send(
-                s,
-                ip.client_ip,
-                config,
-                info,
-                h,
-                method == Method::HEAD,
-                disconnect,
-            )
-            .await
+        match snapshot.lookup(&parts, is_dir)? {
+            Page::Dir(body) => return Ok(Html(body).into_response()),
+            Page::File(info) => (snapshot.config.clone(), info),
         }
+    };
+    download::send(
+        s,
+        ip.client_ip,
+        config,
+        info,
+        h,
+        method == Method::HEAD,
+        disconnect,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_reuse_the_index_but_not_stale_pages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let db = store.conn.lock().unwrap();
+        let old = Catalog::load(&db, None).unwrap();
+        let before = old.directory("", &[], &[]).unwrap();
+        let hit = old.directory("", &[], &[]).unwrap();
+        assert_eq!(before.as_ptr(), hit.as_ptr());
+        db.execute("UPDATE site SET settings=?", [r#"{"title":"Revised"}"#])
+            .unwrap();
+        let next = old.with_settings(&db).unwrap();
+        assert!(Arc::ptr_eq(&old.data, &next.data));
+        assert_ne!(before, next.directory("", &[], &[]).unwrap());
+        assert!(!Arc::ptr_eq(
+            &old.data,
+            &Catalog::load(&db, Some(&next)).unwrap().data
+        ));
+    }
+
+    #[test]
+    fn directory_cache_limits_pages_and_body_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let db = store.conn.lock().unwrap();
+        let snapshot = Catalog::load(&db, None).unwrap();
+        for i in 0..=MAX_PAGES {
+            let key = format!("p{i}");
+            snapshot
+                .directory(&key, std::slice::from_ref(&key), &[])
+                .unwrap();
+        }
+        let huge = Row {
+            title: "d".repeat(MAX_PAGE_BYTES),
+            ..Row::default()
+        };
+        snapshot.directory("", &[], &[huge]).unwrap();
+        let pages = snapshot.pages.lock().unwrap();
+        assert_eq!(pages.len(), MAX_PAGES);
+        assert!(pages.peek("p0").is_none());
+        assert!(pages.peek("").is_none());
     }
 }

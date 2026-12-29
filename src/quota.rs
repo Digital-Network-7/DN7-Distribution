@@ -223,12 +223,12 @@ pub fn reclaim(site: &Site) -> Result<()> {
     let Some(snapshot) = site.catalog.load_full() else {
         return Ok(());
     };
-    if snapshot.purge.is_empty() {
+    if snapshot.purge().is_empty() {
         return Ok(());
     }
     let _guard = Store::maintenance_lock(&site.store.root)?;
     let mut changed = false;
-    for (id, cleanup_event) in &snapshot.purge {
+    for (id, cleanup_event) in snapshot.purge() {
         if site.batches.active(id)? {
             continue;
         }

@@ -9,8 +9,8 @@
 从 [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) 下载与 `uname -m` 对应的 Linux 单文件程序。放到独立的可写目录，无需安装依赖或解压。文件签名需要 v0.1.5 或更新版本，数据库需升级到 v4。ARM64 将文件名中的 `x86_64` 换为 `aarch64`。
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.6-linux-x86_64
-./dn7-distribution-v0.1.6-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.7-linux-x86_64
+./dn7-distribution-v0.1.7-linux-x86_64
 ```
 
 首次运行自动在程序旁创建 `config.toml` 和 `data/`。按提示为 `admin` 设置密码，服务随即启动。再次运行直接使用原有配置和账号。默认仅监听 `127.0.0.1:8080`，端口占用时可修改配置中的 `server.listen`。

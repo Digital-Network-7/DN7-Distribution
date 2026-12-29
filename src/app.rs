@@ -53,10 +53,6 @@ impl<S> Accept<tokio::net::TcpStream, S> for DownloadAcceptor {
     }
 }
 
-fn asset(mime: &'static str, body: &'static str) -> axum::routing::MethodRouter<Site> {
-    get(move || async move { ([(header::CONTENT_TYPE, mime)], body) })
-}
-
 async fn remote(
     State(s): State<Site>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -97,31 +93,7 @@ fn router(s: Site) -> Router {
             "/admin",
             get(|| async { axum::response::Redirect::permanent("/admin/") }),
         )
-        .route(
-            "/admin/",
-            get(|| async { axum::response::Html(include_str!("../web/admin/index.html")) }),
-        )
-        .route(
-            "/assets/charts.js",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_str!("../web/admin/charts.js"),
-            ),
-        )
-        .route(
-            "/assets/admin.js",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_str!("../web/admin/admin.js"),
-            ),
-        )
-        .route(
-            "/assets/admin.css",
-            asset(
-                "text/css; charset=utf-8",
-                include_str!("../web/admin/admin.css"),
-            ),
-        )
+        .merge(crate::assets::routes())
         .nest("/admin/api", management)
         .nest(
             "/api/v1",
@@ -133,28 +105,6 @@ fn router(s: Site) -> Router {
                 .layer(Extension(auth::Mode::Api)),
         )
         .fallback(public::browse)
-        .route(
-            "/assets/download.css",
-            asset(
-                "text/css; charset=utf-8",
-                include_str!("../web/public/download.css"),
-            ),
-        )
-        .route(
-            "/assets/download-i18n.js",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_str!("../web/public/download-i18n.js"),
-            ),
-        )
-        .route(
-            "/assets/dn7.svg",
-            asset("image/svg+xml", include_str!("../web/public/dn7.svg")),
-        )
-        .route(
-            "/assets/directory.svg",
-            asset("image/svg+xml", include_str!("../web/public/directory.svg")),
-        )
         .layer(middleware::from_fn_with_state(s.clone(), remote))
         .layer(middleware::from_fn(response_headers))
         .with_state(s)
@@ -163,7 +113,9 @@ fn router(s: Site) -> Router {
 async fn response_headers(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

@@ -206,8 +206,13 @@ window.addEventListener('popstate', () => {
 
 async function show(tab, slug, replace = false) {
   const id = ++generation
-  const requests = { overview: ['/overview'], settings: slug === 'account' ? ['/settings'] : ['/settings','/settings/proxy'],
-    projects: slug ? ['/projects','/releases','/projects/'+encodeURIComponent(slug)+'/pointers'] : ['/projects'], keys: ['/projects','/keys'] }
+  const project = slug && encodeURIComponent(slug)
+  const requests = {
+    overview: ['/overview'],
+    settings: slug === 'account' ? ['/settings'] : ['/settings','/settings/proxy'],
+    projects: project ? ['/projects','/releases?project='+project,'/projects/'+project+'/pointers'] : ['/projects'],
+    keys: ['/projects','/keys']
+  }
   const data = await Promise.all(requests[tab].map(p => api(p)))
   if (id !== generation) return
   trends.disconnect()
@@ -365,10 +370,9 @@ function pointerCards(p,info) {
       ${warning?`<p class="warning">锁定版本已落后于 latest，当前按 latest 生效</p><p>锁定于 ${escapeHtml(locked)}</p>`:''}</section>`
   }).join('')+'</div>'
 }
-function projectPage(releases,pointers) {
+function projectPage(versions,pointers) {
   const p = selected
   if (!p) return projectList()
-  const versions = releases.filter(r => r.project === p.slug)
   main.innerHTML = button('back','全部项目','link breadcrumb') +
     heading(p.name, button('edit','编辑项目') + button('keyPage','管理 Key','',p.slug) +
       (p.enabled ? button('upload','手动发布','primary') : '')) +

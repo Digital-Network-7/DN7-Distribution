@@ -50,7 +50,11 @@ jobs:
           install -m755 "target/$TARGET/release/dn7-distribution" "dist/$name"
           readelf -l "dist/$name" > headers
           if grep -q INTERP headers; then exit 1; fi
+          readelf -SW "dist/$name" > sections
+          if grep -Eq '[[:space:]]\.(symtab|debug_info)[[:space:]]' sections; then exit 1; fi
+          wc -c "dist/$name"
           cd dist
+          test "$("./$name" --version)" = "dn7-distribution ${GITHUB_REF_NAME#v}"
           for run in first restart; do
             if [ "$run" = first ]; then
               openssl rand -hex 24 | "./$name" &
@@ -61,7 +65,7 @@ jobs:
             trap 'kill "$pid" || true' EXIT
             test "$(curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:8080/healthz)" = ok
             curl -fsS http://127.0.0.1:8080/admin/ -o ../admin.html
-            grep -q /assets/admin.js ../admin.html
+            grep -Eq '/assets/admin\.js\?v=[0-9a-f]{64}"' ../admin.html
             kill -TERM "$pid"
             wait "$pid"
             trap - EXIT
@@ -107,13 +111,13 @@ jobs:
             echo
             echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
             echo
-            echo '公开 API 新增限流。版本查询和公钥请求共享额度，默认单 IP 每秒补充 20 次，突发容量 50 次，全站不限。管理员可在「站点设置 → 公开 API 限流」调整，保存立即生效。'
+            echo '本版精简两个 Linux 可执行文件。后台按项目读取版本，修改站点设置时复用文件索引。'
             echo
-            echo '客户端收到 HTTP 429 后请按 `Retry-After` 指定的秒数等待再重试。目录、文件下载和发布 API 沿用原有规则。'
+            echo '首页和项目目录按需缓存。脚本、样式表和图标使用内容哈希和预生成的 gzip。文件下载、更新查询和签名校验保持原有语义。'
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前请备份并验证恢复。从 v0.1.5 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
+            echo "升级前请备份并验证恢复。从 v0.1.5 或 v0.1.6 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
             echo
             echo '### SHA-256'
             echo '```text'

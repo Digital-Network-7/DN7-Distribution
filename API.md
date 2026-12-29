@@ -48,6 +48,8 @@
 
 推断只看最后一段文件名，按完整标记匹配，忽略大小写。文件名可用别名，例如 `app-Win-x64.zip` 识别为 `windows` 和 `x86_64`，`app-darwin-arm64` 识别为 `macos` 和 `aarch64`。未识别或有冲突的字段留空。上例 `linux/app` 的目录名不参与推断。GitHub Action 的 `platforms` 接收以发布相对路径为键的 JSON 对象，例如 `{"linux/app":{"os":"linux","arch":"aarch64"}}`。
 
+后台项目详情页通过 `GET /admin/api/releases?project=xxx` 只查询当前项目，返回字段和未筛选时相同，省略 `project` 可列出全部项目。发布 API 的 `GET /api/v1/releases` 仍受 Key 的项目和 `read` 权限约束。传入其他项目返回 403，不会显示其他 Key 的待发布批次。
+
 管理员可对已发布文件调用 `PUT /admin/api/releases/{id}/files/{file}/platform`。两个路径参数分别为批次 ID 和文件 ID。请求体只接受 `os`、`arch`，规则同创建清单。例如 `{"os":"linux","arch":null}` 指定系统并清空架构，`{}` 重新推断两项。修改后刷新平台查询，保留文件内容、签名和原发布时间，返回完整批次。
 
 ## 发布和重试

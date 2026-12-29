@@ -2,6 +2,7 @@
 mod admin;
 mod api_limits;
 mod app;
+mod assets;
 mod auth;
 mod config;
 mod download;

@@ -26,6 +26,7 @@ def running(root, tls=False):
     finally:
         p.terminate()
         p.wait(timeout=12)
+        p.stdout.close()
         assert p.returncode == 0
 
 class Client:

@@ -355,6 +355,11 @@ impl std::ops::Deref for Site {
         &self.0
     }
 }
+enum Refresh {
+    All,
+    Settings,
+}
+
 impl Site {
     pub fn catalog_change<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let value = self.db(f)?;
@@ -362,14 +367,27 @@ impl Site {
         Ok(value)
     }
 
+    pub fn settings_change<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let value = self.db(f)?;
+        self.reload(Refresh::Settings)?;
+        Ok(value)
+    }
+
     pub fn refresh_catalog(&self) -> Result<()> {
+        self.reload(Refresh::All)
+    }
+
+    fn reload(&self, refresh: Refresh) -> Result<()> {
         tokio::task::block_in_place(|| {
             // Serialize reloads so an older snapshot can never replace a newer one.
             let _guard = self.refresh.lock().map_err(|_| INTERNAL)?;
             let previous = self.catalog.load_full();
-            let result = self
-                .readers
-                .run(|db| crate::public::Catalog::load(db, previous.as_deref()));
+            // Read committed settings under the same refresh lock as publications.
+            // If a prior refresh failed, recover from SQLite instead of reusing stale data.
+            let result = self.readers.run(|db| match (refresh, previous.as_deref()) {
+                (Refresh::Settings, Some(old)) => old.with_settings(db),
+                (_, old) => crate::public::Catalog::load(db, old),
+            });
             // Fail closed after a committed takedown. The background task retries.
             let catalog = result.inspect_err(|_| self.catalog.store(None))?;
             self.catalog.store(Some(Arc::new(catalog)));

@@ -12,6 +12,7 @@
 | `src/public.rs`、`download.rs` | 公开目录、版本与文件查询、直链、Range、限流和统计 |
 | `src/versions.rs`、`quota.rs`、`signing.rs` | 版本分类、指针、配额、逐文件签名和旧清单迁移校验 |
 | `src/ops.rs` | 在线清理过期批次和残留文件 |
+| `build.rs`、`src/assets.rs` | 构建时生成资源哈希和 gzip 副本，按浏览器支持的编码返回静态资源 |
 | `web/public/`、`web/admin/` | 内嵌的下载站和管理后台 |
 | `action.yml`、`action/publish.cjs` | GitHub Action 入口与 Node 24 发布客户端，发布后逐个验证文件签名 |
 | [Codex 接入指南](docs/DN7-Distribution-Integration.md) | GitHub Actions 自动发布、平台查询、下载与签名校验 |

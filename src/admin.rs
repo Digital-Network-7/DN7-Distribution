@@ -307,7 +307,7 @@ enum Card {
 }
 
 async fn patch_settings(State(s): State<Site>, Json(card): Json<Card>) -> Reply {
-    s.catalog_change(|db| {
+    s.settings_change(|db| {
         let current = settings(db)?;
         let next = match card {
             Card::Site {
@@ -351,7 +351,7 @@ async fn patch_settings(State(s): State<Site>, Json(card): Json<Card>) -> Reply 
     })
 }
 async fn update_settings(State(s): State<Site>, Json(v): Json<Settings>) -> Reply {
-    s.catalog_change(|db| save_settings(db, v))
+    s.settings_change(|db| save_settings(db, v))
 }
 fn save_settings(db: &rusqlite::Connection, v: Settings) -> Reply {
     let link = |s: &str| {

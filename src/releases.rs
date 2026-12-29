@@ -151,21 +151,45 @@ fn result(db: &Connection, id: &str) -> Result<Value> {
     Ok(r)
 }
 
-async fn list(State(s): State<Site>, a: Actor) -> Reply {
+#[derive(Deserialize)]
+struct ListFilter {
+    project: Option<String>,
+}
+
+async fn list(
+    State(s): State<Site>,
+    a: Actor,
+    axum::extract::Query(filter): axum::extract::Query<ListFilter>,
+) -> Reply {
     a.query(&s, |db| {
         let grant = a.grant(db)?;
         grant.require("read")?;
-        let list = rows(
-            db,
+        // Keep a direct project predicate so SQLite can use the release index.
+        // An API key always stays scoped to its own project and pending batches.
+        let mut sql = String::from(
             "SELECT r.id,r.project,r.version,r.status,r.channel,r.keep,r.created,r.updated,
                     count(f.id) files,coalesce(sum(f.bytes),0) bytes
-             FROM releases r LEFT JOIN files f ON f.release=r.id
-             WHERE (?1 IS NULL OR project=?1)
-               AND (?1 IS NULL OR r.status!='pending' OR r.owner=?2)
-             GROUP BY r.id ORDER BY r.updated DESC",
-            params![grant.project, grant.owner],
-        )?;
-        Ok(Json(list.into()))
+             FROM releases r LEFT JOIN files f ON f.release=r.id ",
+        );
+        let mut args = Vec::new();
+        if let Some(project) = &grant.project {
+            if filter
+                .project
+                .as_ref()
+                .is_some_and(|requested| requested != project)
+            {
+                return Err(DENIED);
+            }
+            sql.push_str("WHERE r.project=? AND (r.status!='pending' OR r.owner=?) ");
+            args.extend([project, &grant.owner]);
+        } else if let Some(project) = &filter.project {
+            sql.push_str("WHERE r.project=? ");
+            args.push(project);
+        }
+        sql.push_str("GROUP BY r.id ORDER BY r.updated DESC, r.id DESC");
+        Ok(Json(
+            rows(db, &sql, rusqlite::params_from_iter(args))?.into(),
+        ))
     })
 }
 async fn detail(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Reply {

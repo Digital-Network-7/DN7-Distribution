@@ -1,4 +1,5 @@
 **
+!build.rs
 !Cargo.toml
 !Cargo.lock
 !config.example.toml
