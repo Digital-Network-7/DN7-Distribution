@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-auth="dn7_id">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,19 +10,18 @@
   <script defer src="/assets/admin.js"></script>
 </head>
 <body>
-  <header class="bar">
+  <header class="bar"><div class="bar-content">
     <strong><img src="/assets/dn7.svg" width="34" height="34" alt=""><span>DN7 <b>分发管理</b></span></strong>
     <nav hidden aria-label="管理">
       <button data-tab="overview">概览</button><button data-tab="projects">项目</button>
       <button data-tab="keys">API Key</button><button data-tab="settings">设置</button>
     </nav>
-    <svg class="rail-art" viewBox="0 0 480 200" aria-hidden="true"><use href="/assets/directory.svg#grid"/></svg>
-    <a href="/" target="_blank" rel="noopener">下载站</a>
+    <span id="debug-mode" hidden>本地调试</span>
     <div id="identity" hidden>
-      <button id="profile" data-task="account" title="账号与密码"></button>
-      <button id="logout" aria-label="退出" title="退出登录"></button>
+      <button id="profile" data-task="account" title="DN7 ID 账号中心"></button>
+      <button id="logout" aria-label="退出" title="全域退出"></button>
     </div>
-  </header>
+  </div></header>
   <main><noscript>请启用 JavaScript 管理站点。</noscript></main>
   <dialog aria-labelledby="dialog-title"></dialog>
   <output role="status" hidden></output>

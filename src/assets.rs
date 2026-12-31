@@ -3,13 +3,16 @@ use crate::store::Site;
 use axum::{
     Router,
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{MethodRouter, get},
 };
 
 pub const LOGO: &str = include_str!(concat!(env!("OUT_DIR"), "/dn7.svg.url"));
 pub const ICONS: &str = include_str!(concat!(env!("OUT_DIR"), "/directory.svg.url"));
 pub const DIRECTORY: &str = include_str!(concat!(env!("OUT_DIR"), "/public.html"));
+
+pub const ADMIN: &str = include_str!(concat!(env!("OUT_DIR"), "/admin.html"));
+pub const SIGNIN: &str = include_str!(concat!(env!("OUT_DIR"), "/signin.html"));
 
 pub fn routes() -> Router<Site> {
     macro_rules! asset {
@@ -25,11 +28,8 @@ pub fn routes() -> Router<Site> {
     const JS: &str = "text/javascript; charset=utf-8";
     const CSS: &str = "text/css; charset=utf-8";
     Router::new()
-        .route(
-            "/admin/",
-            get(|| async { Html(include_str!(concat!(env!("OUT_DIR"), "/admin.html"))) }),
-        )
         .route("/assets/admin.js", asset!("admin.js", JS))
+        .route("/assets/signin.js", asset!("signin.js", JS))
         .route("/assets/admin.css", asset!("admin.css", CSS))
         .route("/assets/charts.js", asset!("charts.js", JS))
         .route("/assets/download.css", asset!("download.css", CSS))

@@ -40,12 +40,15 @@ jobs:
           rustup target add "$TARGET"
           target_key=${TARGET//-/_}
           echo "CC_$target_key=musl-gcc" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Build and test
         run: |
           cargo test --locked --target "$TARGET"
           cargo test --release --locked --target "$TARGET" --test panic_report
           cargo build --release --locked --target "$TARGET"
-      - name: Run the standalone executable twice
+      - name: Inspect the staged executable and test first launch and restart
         run: |
           set -euo pipefail
           name="dn7-distribution-$RELEASE_TAG-linux-$CPU"
@@ -55,23 +58,7 @@ jobs:
           readelf -SW "dist/$name" > sections
           if grep -Eq '[[:space:]]\.(symtab|debug_info)[[:space:]]' sections; then exit 1; fi
           wc -c "dist/$name"
-          cd dist
-          test "$("./$name" --version)" = "dn7-distribution ${RELEASE_TAG#v}"
-          for run in first restart; do
-            if [ "$run" = first ]; then
-              openssl rand -hex 24 | "./$name" &
-            else
-              "./$name" </dev/null &
-            fi
-            pid=$!
-            trap 'kill "$pid" || true' EXIT
-            test "$(curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:8080/healthz)" = ok
-            curl -fsS http://127.0.0.1:8080/admin/ -o ../admin.html
-            grep -Eq '/assets/admin\.js\?v=[0-9a-f]{64}"' ../admin.html
-            kill -TERM "$pid"
-            wait "$pid"
-            trap - EXIT
-          done
+          DN7_TEST_ARTIFACT="$PWD/dist/$name" cargo test --locked --target "$TARGET" --test startup
       - name: Stage the tested public executable
         if: inputs.upload
         uses: actions/upload-artifact@v4

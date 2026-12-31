@@ -135,6 +135,7 @@ pub fn check(db: &Connection, project: &str, extra: u64, actor: Option<&str>) ->
 
 pub async fn storage(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Path(project): Path<String>,
     Json(input): Json<Limit>,
 ) -> Reply {
@@ -149,6 +150,7 @@ pub async fn storage(
         return Err(BAD);
     }
     let result = s.db(|db| {
+        admin.check(db)?;
         let (old, mode): (i64, String) = db.query_row(
             "SELECT limit_bytes,policy FROM projects WHERE slug=?",
             [&project],
@@ -178,10 +180,10 @@ pub async fn storage(
             params![limit_bytes, policy, project],
         )?;
         if !victims.is_empty() {
-            erase(db, &project, &victims, "admin")?;
+            erase(db, &project, &victims, &admin.actor())?;
             recalculate(db, &project)?;
         }
-        event(db, "admin", "storage_policy", &project)?;
+        event(db, &admin.actor(), "storage_policy", &project)?;
         Ok(json!({"ok":true}))
     })?;
     if result["ok"] == true {
@@ -197,10 +199,12 @@ pub struct Retention {
 }
 pub async fn retain(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Path(id): Path<String>,
     Json(input): Json<Retention>,
 ) -> Reply {
     s.db(|db| {
+        admin.check(db)?;
         if db.execute(
             "UPDATE releases SET keep=? WHERE id=? AND status='published'",
             params![input.keep, id],
@@ -210,7 +214,7 @@ pub async fn retain(
         }
         event(
             db,
-            "admin",
+            &admin.actor(),
             if input.keep { "retained" } else { "unretained" },
             &id,
         )?;

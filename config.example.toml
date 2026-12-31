@@ -2,3 +2,6 @@
 # Port 0 asks the OS for a free port.
 [server]
 listen = "127.0.0.1:8080"
+
+# Public downloads work immediately. Administration requires DN7 ID.
+# See deploy/dn7-id.toml (production) or deploy/dn7-id-debug.toml (local HTTPS).

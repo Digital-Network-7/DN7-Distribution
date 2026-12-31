@@ -75,7 +75,7 @@ pub async fn classify(
             recalculate(db, &project)?;
             event(
                 db,
-                &grant.owner,
+                &grant.actor,
                 "channel_changed",
                 &format!("{project}/{version}/{channel}"),
             )?;
@@ -206,6 +206,7 @@ pub struct Lock {
 
 pub async fn pin(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Path((project, name)): Path<(String, String)>,
     Json(input): Json<Lock>,
 ) -> Reply {
@@ -218,6 +219,7 @@ pub async fn pin(
         _ => return Err(BAD),
     };
     s.catalog_change(|db| {
+        admin.check(db)?;
         if let Some(v) = version
             && !candidates(db, &project)?
                 .iter()
@@ -233,7 +235,7 @@ pub async fn pin(
         recalculate(db, &project)?;
         event(
             db,
-            "admin",
+            &admin.actor(),
             "pointer_changed",
             &format!("{project}/{name}/{}", input.version),
         )?;

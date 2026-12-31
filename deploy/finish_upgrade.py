@@ -2,12 +2,12 @@
 import argparse
 import fcntl
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
 import stat
 import subprocess
-from urllib.request import urlopen
 
 
 def require(ok, message):
@@ -40,15 +40,38 @@ def instance(root, version):
 
 
 def get(path):
-    url = 'https://dist.dn7.cn' + path
-    with urlopen(url, timeout=10) as response:
-        require(response.status == 200 and response.url == url, 'unexpected response for ' + path)
+    # Check the first hop only. Do not visit, log or return an authorization ticket.
+    connection = http.client.HTTPSConnection('dist.dn7.cn', timeout=10)
+    try:
+        connection.request('GET', path)
+        response = connection.getresponse()
+        if path == '/admin/':
+            page = response.read(65536)
+            require(response.status == 200 and response.getheader('Cache-Control') == 'no-store'
+                    and 'frame-src https://id.dn7.cn' in response.getheader('Content-Security-Policy', '')
+                    and b'data-auth="dn7_browser"' in page
+                    and b'src="https://id.dn7.cn/dn7-id.js"' in page
+                    and b'src="/assets/signin.js?v=' in page
+                    and b'href="/admin/oidc/login"' in page
+                    and b'type="password"' not in page and b'data-tab=' not in page,
+                    'expected an uncached DN7 ID guest page')
+            return page
+        if path == '/admin/oidc/login':
+            require(response.status == 303 and response.getheader('Cache-Control') == 'no-store'
+                    and re.fullmatch(r'https://id\.dn7\.cn/authorize\?request=[A-Za-z0-9_-]{1,256}',
+                                     response.getheader('Location', '')),
+                    'expected an uncached DN7 ID sign-in redirect')
+            return b'sso'
+        require(response.status == 200, 'unexpected response for ' + path)
         return response.read(1024 * 1024)
+    finally:
+        connection.close()
 
 
 def verify(root, version, sha256, public_key, original):
     require(binary_sha256(original[-1]) == sha256, 'running binary differs from Release')
-    require(get('/healthz').strip() == b'ok' and get('/') and get('/admin/'), 'site check failed')
+    require(get('/healthz').strip() == b'ok' and get('/') and get('/admin/')
+            and get('/admin/oidc/login'), 'site check failed')
     keys = json.loads(get('/.well-known/dn7-distribution.json'))['keys']
     require(any(k['public_key'] == public_key for k in keys), 'signing key mismatch')
     manifest = json.loads(get(f'/dn7-distribution/{version}/manifest.json?os=linux&arch=x86_64'))

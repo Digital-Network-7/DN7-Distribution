@@ -176,9 +176,9 @@ const trends = (() => {
     selections.order = saved.order === 'traffic' ? 'traffic' : 'downloads'
     root.innerHTML = `<div class="chart-head">
       <h2>热门项目 <span class="count">Top 5</span></h2>
-      <div class="rank-options"><select aria-label="排名依据">
+      <div class="rank-options">${dropdown('aria-label="排名依据"', `
         <option value="downloads">按下载次数</option><option value="traffic">按下载流量</option>
-      </select>${rangeButtons('热门项目')}</div></div>
+      `)}${rangeButtons('热门项目')}</div></div>
       <div class="ranking-body" aria-live="polite"></div>`
     const order = root.querySelector('select')
     order.value = selections.order
@@ -215,7 +215,7 @@ const trends = (() => {
             ratio.toLocaleString('zh-CN',{style:'percent',maximumFractionDigits:1})
           return `<div class="rank-line rank-item">
             <b class="position">${i+1}</b><div class="rank-project">
-            ${button('open',p.name,'title',p.slug)} <code>/${escapeHtml(p.slug)}/</code></div>
+            ${button('open',p.slug,'title',p.slug)} <bdi>${escapeHtml(p.name)}</bdi></div>
             <span class="rank-number">${format(p.downloads,'downloads')}</span>
             <span class="rank-share"><svg aria-hidden="true" viewBox="0 0 100 6" preserveAspectRatio="none">
               <rect width="100" height="6" rx="3"/><rect width="${100*ratio}" height="6" rx="3"/></svg>${escapeHtml(share)}</span>

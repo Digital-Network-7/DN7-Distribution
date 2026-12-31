@@ -6,6 +6,8 @@
 !src/
 !src/*.rs
 !src/*.sql
+!src/oidc/
+!src/oidc/*.rs
 !web/
 !web/admin/
 !web/admin/*.html

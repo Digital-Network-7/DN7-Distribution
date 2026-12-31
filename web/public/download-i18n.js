@@ -1,29 +1,29 @@
 // Language changes only affect labels. All visitors share the same URLs.
 (() => {
   'use strict'
-  const keys = ['downloads', 'name', 'contents', 'type', 'size', 'parent', 'folders', 'files', 'empty', 'items', 'time', 'search', 'emptyFolder', 'noMatch', 'reverse']
+  const keys = ['downloads', 'name', 'contents', 'type', 'size', 'parent', 'folders', 'files', 'empty', 'items', 'time', 'search', 'emptyFolder', 'noMatch', 'reverse', 'latest', 'platform', 'download', 'stable', 'preview', 'none', 'copy', 'copied']
   const messages = {
-    en: ['Downloads', 'Name', 'Contents', 'Type', 'Size', 'Parent directory', 'Folders', 'Files', 'No projects published yet', "Items", "Updated", "Search", "No files yet", "No matches", "Reverse order"],
-    'zh-Hans': ['下载目录', '名称', '内容', '类型', '大小', '上级目录', '目录', '文件', '暂无已发布的项目', "条目", "更新时间", "搜索当前目录", "暂无文件", "没有匹配项", "反向排序"],
-    'zh-Hant': ['下載目錄', '名稱', '內容', '類型', '大小', '上層目錄', '目錄', '檔案', '尚無已發佈的專案', "條目", "更新時間", "搜尋目前目錄", "尚無檔案", "沒有符合項目", "反向排序"],
-    ja: ['ダウンロード', '名前', '内容', '種類', 'サイズ', '親ディレクトリ', 'フォルダー', 'ファイル', '公開されたプロジェクトはまだありません', "項目", "更新日時", "検索", "ファイルはありません", "一致なし", "逆順"],
-    ko: ['다운로드', '이름', '내용', '유형', '크기', '상위 디렉터리', '폴더', '파일', '아직 공개된 프로젝트가 없습니다', "항목", "수정일", "검색", "파일 없음", "검색 결과 없음", "역순"],
-    de: ['Downloads', 'Name', 'Inhalt', 'Typ', 'Größe', 'Übergeordneter Ordner', 'Ordner', 'Dateien', 'Noch keine Projekte veröffentlicht', "Einträge", "Geändert", "Suchen", "Keine Dateien", "Keine Treffer", "Reihenfolge umkehren"],
-    fr: ['Téléchargements', 'Nom', 'Contenu', 'Type', 'Taille', 'Dossier parent', 'Dossiers', 'Fichiers', 'Aucun projet publié pour le moment', "Éléments", "Mise à jour", "Rechercher", "Aucun fichier", "Aucun résultat", "Inverser le tri"],
-    es: ['Descargas', 'Nombre', 'Contenido', 'Tipo', 'Tamaño', 'Carpeta superior', 'Carpetas', 'Archivos', 'Todavía no hay proyectos publicados', "Elementos", "Modificado", "Buscar", "Sin archivos", "Sin resultados", "Invertir orden"],
-    pt: ['Downloads', 'Nome', 'Conteúdo', 'Tipo', 'Tamanho', 'Pasta superior', 'Pastas', 'Arquivos', 'Nenhum projeto publicado ainda', "Itens", "Atualizado", "Pesquisar", "Sem arquivos", "Sem resultados", "Inverter ordem"],
-    it: ['Download', 'Nome', 'Contenuto', 'Tipo', 'Dimensione', 'Cartella superiore', 'Cartelle', 'File', 'Nessun progetto ancora pubblicato', "Elementi", "Modifica", "Cerca", "Nessun file", "Nessun risultato", "Inverti ordine"],
-    nl: ['Downloads', 'Naam', 'Inhoud', 'Type', 'Grootte', 'Bovenliggende map', 'Mappen', 'Bestanden', 'Nog geen projecten gepubliceerd', "Items", "Gewijzigd", "Zoeken", "Geen bestanden", "Geen resultaten", "Volgorde omkeren"],
-    ru: ['Загрузки', 'Имя', 'Содержимое', 'Тип', 'Размер', 'Родительская папка', 'Папки', 'Файлы', 'Пока нет опубликованных проектов', "Объекты", "Изменено", "Поиск", "Нет файлов", "Ничего не найдено", "Обратный порядок"],
-    pl: ['Pobieranie', 'Nazwa', 'Zawartość', 'Typ', 'Rozmiar', 'Katalog nadrzędny', 'Katalogi', 'Pliki', 'Nie opublikowano jeszcze żadnych projektów', "Elementy", "Zmieniono", "Szukaj", "Brak plików", "Brak wyników", "Odwróć kolejność"],
-    tr: ['İndirmeler', 'Ad', 'İçerik', 'Tür', 'Boyut', 'Üst dizin', 'Dizinler', 'Dosyalar', 'Henüz yayımlanmış proje yok', "Öğeler", "Güncelleme", "Ara", "Dosya yok", "Sonuç yok", "Sırayı tersine çevir"],
-    ar: ['التنزيلات', 'الاسم', 'المحتوى', 'النوع', 'الحجم', 'المجلد الأعلى', 'المجلدات', 'الملفات', 'لا توجد مشاريع منشورة بعد', "العناصر", "التحديث", "بحث", "لا توجد ملفات", "لا توجد نتائج", "عكس الترتيب"],
-    hi: ['डाउनलोड', 'नाम', 'सामग्री', 'प्रकार', 'आकार', 'पैरेंट फ़ोल्डर', 'फ़ोल्डर', 'फ़ाइलें', 'अभी तक कोई प्रोजेक्ट प्रकाशित नहीं हुआ है', "आइटम", "अपडेट", "खोजें", "कोई फ़ाइल नहीं", "कोई परिणाम नहीं", "क्रम उलटें"],
-    id: ['Unduhan', 'Nama', 'Isi', 'Jenis', 'Ukuran', 'Direktori induk', 'Direktori', 'Berkas', 'Belum ada proyek yang diterbitkan', "Item", "Diperbarui", "Cari", "Belum ada berkas", "Tidak ada hasil", "Balik urutan"],
-    vi: ['Tải xuống', 'Tên', 'Nội dung', 'Loại', 'Kích thước', 'Thư mục cha', 'Thư mục', 'Tệp', 'Chưa có dự án nào được công bố', "Mục", "Cập nhật", "Tìm kiếm", "Chưa có tệp", "Không có kết quả", "Đảo thứ tự"],
-    th: ['ดาวน์โหลด', 'ชื่อ', 'เนื้อหา', 'ประเภท', 'ขนาด', 'โฟลเดอร์หลัก', 'โฟลเดอร์', 'ไฟล์', 'ยังไม่มีโปรเจกต์ที่เผยแพร่', "รายการ", "อัปเดต", "ค้นหา", "ยังไม่มีไฟล์", "ไม่พบผลลัพธ์", "กลับลำดับ"],
-    uk: ['Завантаження', 'Назва', 'Вміст', 'Тип', 'Розмір', 'Батьківська тека', 'Теки', 'Файли', 'Ще немає опублікованих проєктів', "Елементи", "Оновлено", "Пошук", "Файлів ще немає", "Нічого не знайдено", "Зворотний порядок"],
-    sv: ['Hämtningar', 'Namn', 'Innehåll', 'Typ', 'Storlek', 'Överordnad mapp', 'Mappar', 'Filer', 'Inga publicerade projekt ännu', "Objekt", "Uppdaterad", "Sök", "Inga filer", "Inga resultat", "Omvänd ordning"]
+    en: ['Downloads', 'Name', 'Contents', 'Type', 'Size', 'Parent directory', 'Folders', 'Files', 'No projects published yet', "Items", "Updated", "Search", "No files yet", "No matches", "Reverse order", "Latest version","Platform","Download","Stable","Preview","Unclassified","Copy","Copied"],
+    'zh-Hans': ['下载目录', '名称', '内容', '类型', '大小', '上级目录', '目录', '文件', '暂无已发布的项目', "条目", "更新时间", "搜索当前目录", "暂无文件", "没有匹配项", "反向排序", "最新版本","支持平台","下载","正式版","预览版","未分类","复制","已复制"],
+    'zh-Hant': ['下載目錄', '名稱', '內容', '類型', '大小', '上層目錄', '目錄', '檔案', '尚無已發佈的專案', "條目", "更新時間", "搜尋目前目錄", "尚無檔案", "沒有符合項目", "反向排序", "最新版本","支援平台","下載","正式版","預覽版","未分類","複製","已複製"],
+    ja: ['ダウンロード', '名前', '内容', '種類', 'サイズ', '親ディレクトリ', 'フォルダー', 'ファイル', '公開されたプロジェクトはまだありません', "項目", "更新日時", "検索", "ファイルはありません", "一致なし", "逆順", "最新バージョン","対応環境","ダウンロード","安定版","プレビュー","未分類","コピー","コピー済み"],
+    ko: ['다운로드', '이름', '내용', '유형', '크기', '상위 디렉터리', '폴더', '파일', '아직 공개된 프로젝트가 없습니다', "항목", "수정일", "검색", "파일 없음", "검색 결과 없음", "역순", "최신 버전","플랫폼","다운로드","정식 버전","미리 보기","미분류","복사","복사됨"],
+    de: ['Downloads', 'Name', 'Inhalt', 'Typ', 'Größe', 'Übergeordneter Ordner', 'Ordner', 'Dateien', 'Noch keine Projekte veröffentlicht', "Einträge", "Geändert", "Suchen", "Keine Dateien", "Keine Treffer", "Reihenfolge umkehren", "Neueste Version","Plattform","Download","Stabil","Vorschau","Ohne Kategorie","Kopieren","Kopiert"],
+    fr: ['Téléchargements', 'Nom', 'Contenu', 'Type', 'Taille', 'Dossier parent', 'Dossiers', 'Fichiers', 'Aucun projet publié pour le moment', "Éléments", "Mise à jour", "Rechercher", "Aucun fichier", "Aucun résultat", "Inverser le tri", "Dernière version","Plateforme","Télécharger","Stable","Aperçu","Non classé","Copier","Copié"],
+    es: ['Descargas', 'Nombre', 'Contenido', 'Tipo', 'Tamaño', 'Carpeta superior', 'Carpetas', 'Archivos', 'Todavía no hay proyectos publicados', "Elementos", "Modificado", "Buscar", "Sin archivos", "Sin resultados", "Invertir orden", "Última versión","Plataforma","Descargar","Estable","Vista previa","Sin categoría","Copiar","Copiado"],
+    pt: ['Downloads', 'Nome', 'Conteúdo', 'Tipo', 'Tamanho', 'Pasta superior', 'Pastas', 'Arquivos', 'Nenhum projeto publicado ainda', "Itens", "Atualizado", "Pesquisar", "Sem arquivos", "Sem resultados", "Inverter ordem", "Versão mais recente","Plataforma","Baixar","Estável","Prévia","Sem categoria","Copiar","Copiado"],
+    it: ['Download', 'Nome', 'Contenuto', 'Tipo', 'Dimensione', 'Cartella superiore', 'Cartelle', 'File', 'Nessun progetto ancora pubblicato', "Elementi", "Modifica", "Cerca", "Nessun file", "Nessun risultato", "Inverti ordine", "Ultima versione","Piattaforma","Scarica","Stabile","Anteprima","Senza categoria","Copia","Copiato"],
+    nl: ['Downloads', 'Naam', 'Inhoud', 'Type', 'Grootte', 'Bovenliggende map', 'Mappen', 'Bestanden', 'Nog geen projecten gepubliceerd', "Items", "Gewijzigd", "Zoeken", "Geen bestanden", "Geen resultaten", "Volgorde omkeren", "Nieuwste versie","Platform","Downloaden","Stabiel","Voorbeeld","Geen categorie","Kopiëren","Gekopieerd"],
+    ru: ['Загрузки', 'Имя', 'Содержимое', 'Тип', 'Размер', 'Родительская папка', 'Папки', 'Файлы', 'Пока нет опубликованных проектов', "Объекты", "Изменено", "Поиск", "Нет файлов", "Ничего не найдено", "Обратный порядок", "Последняя версия","Платформа","Скачать","Стабильная","Предварительная","Без категории","Копировать","Скопировано"],
+    pl: ['Pobieranie', 'Nazwa', 'Zawartość', 'Typ', 'Rozmiar', 'Katalog nadrzędny', 'Katalogi', 'Pliki', 'Nie opublikowano jeszcze żadnych projektów', "Elementy", "Zmieniono", "Szukaj", "Brak plików", "Brak wyników", "Odwróć kolejność", "Najnowsza wersja","Platforma","Pobierz","Stabilna","Wstępna","Bez kategorii","Kopiuj","Skopiowano"],
+    tr: ['İndirmeler', 'Ad', 'İçerik', 'Tür', 'Boyut', 'Üst dizin', 'Dizinler', 'Dosyalar', 'Henüz yayımlanmış proje yok', "Öğeler", "Güncelleme", "Ara", "Dosya yok", "Sonuç yok", "Sırayı tersine çevir", "En son sürüm","Platform","İndir","Kararlı","Önizleme","Kategorisiz","Kopyala","Kopyalandı"],
+    ar: ['التنزيلات', 'الاسم', 'المحتوى', 'النوع', 'الحجم', 'المجلد الأعلى', 'المجلدات', 'الملفات', 'لا توجد مشاريع منشورة بعد', "العناصر", "التحديث", "بحث", "لا توجد ملفات", "لا توجد نتائج", "عكس الترتيب", "أحدث إصدار","المنصة","تنزيل","مستقر","معاينة","غير مصنف","نسخ","تم النسخ"],
+    hi: ['डाउनलोड', 'नाम', 'सामग्री', 'प्रकार', 'आकार', 'पैरेंट फ़ोल्डर', 'फ़ोल्डर', 'फ़ाइलें', 'अभी तक कोई प्रोजेक्ट प्रकाशित नहीं हुआ है', "आइटम", "अपडेट", "खोजें", "कोई फ़ाइल नहीं", "कोई परिणाम नहीं", "क्रम उलटें", "नवीनतम संस्करण","प्लैटफ़ॉर्म","डाउनलोड","स्थिर","पूर्वावलोकन","अवर्गीकृत","कॉपी करें","कॉपी हुआ"],
+    id: ['Unduhan', 'Nama', 'Isi', 'Jenis', 'Ukuran', 'Direktori induk', 'Direktori', 'Berkas', 'Belum ada proyek yang diterbitkan', "Item", "Diperbarui", "Cari", "Belum ada berkas", "Tidak ada hasil", "Balik urutan", "Versi terbaru","Platform","Unduh","Stabil","Pratinjau","Tanpa kategori","Salin","Disalin"],
+    vi: ['Tải xuống', 'Tên', 'Nội dung', 'Loại', 'Kích thước', 'Thư mục cha', 'Thư mục', 'Tệp', 'Chưa có dự án nào được công bố', "Mục", "Cập nhật", "Tìm kiếm", "Chưa có tệp", "Không có kết quả", "Đảo thứ tự", "Bản mới nhất","Nền tảng","Tải xuống","Ổn định","Xem trước","Chưa phân loại","Sao chép","Đã sao chép"],
+    th: ['ดาวน์โหลด', 'ชื่อ', 'เนื้อหา', 'ประเภท', 'ขนาด', 'โฟลเดอร์หลัก', 'โฟลเดอร์', 'ไฟล์', 'ยังไม่มีโปรเจกต์ที่เผยแพร่', "รายการ", "อัปเดต", "ค้นหา", "ยังไม่มีไฟล์", "ไม่พบผลลัพธ์", "กลับลำดับ", "เวอร์ชันล่าสุด","แพลตฟอร์ม","ดาวน์โหลด","เสถียร","ตัวอย่าง","ไม่จัดหมวดหมู่","คัดลอก","คัดลอกแล้ว"],
+    uk: ['Завантаження', 'Назва', 'Вміст', 'Тип', 'Розмір', 'Батьківська тека', 'Теки', 'Файли', 'Ще немає опублікованих проєктів', "Елементи", "Оновлено", "Пошук", "Файлів ще немає", "Нічого не знайдено", "Зворотний порядок", "Остання версія","Платформа","Завантажити","Стабільна","Попередня","Без категорії","Копіювати","Скопійовано"],
+    sv: ['Hämtningar', 'Namn', 'Innehåll', 'Typ', 'Storlek', 'Överordnad mapp', 'Mappar', 'Filer', 'Inga publicerade projekt ännu', "Objekt", "Uppdaterad", "Sök", "Inga filer", "Inga resultat", "Omvänd ordning", "Senaste version","Plattform","Ladda ned","Stabil","Förhandsversion","Okategoriserad","Kopiera","Kopierad"]
   }
 
   function preferredLanguage() {
@@ -46,7 +46,30 @@
   const search = document.querySelector('.tools input')
   const sort = document.querySelector('.tools select')
   const reverse = document.querySelector('.tools button')
-  const countLabel = document.querySelector('.path [data-count]')
+  const countLabel = document.querySelector('footer [data-count]')
+  let currentLabels
+  document.querySelectorAll('.digest .copy').forEach(button => {
+    button.hidden = false
+    button.addEventListener('click', async () => {
+      const code = button.previousElementSibling
+      try {
+        await navigator.clipboard.writeText(code.textContent)
+        button.classList.add('copied')
+        button.setAttribute('aria-label', currentLabels.copied)
+        clearTimeout(button.reset)
+        button.reset = setTimeout(() => {
+          button.classList.remove('copied')
+          button.setAttribute('aria-label', currentLabels.copy + ' SHA-256')
+        }, 2000)
+      } catch {
+        const range = document.createRange()
+        range.selectNodeContents(code)
+        const selection = document.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+      }
+    })
+  })
   function updateCount() {
     const visible = items ? items.querySelectorAll('li:not([hidden])').length : 0
     countLabel.textContent = countLabel.dataset.label + ' · ' + visible.toLocaleString(document.documentElement.lang)
@@ -79,7 +102,8 @@
       updateCount()
       document.querySelector('#none').hidden = rows.some(row => !row.hidden)
     })
-    if (document.querySelector('h1 a:nth-of-type(2)') && !document.querySelector('h1 a:nth-of-type(3)')) {
+    if (document.querySelector('main.projects')) sort.querySelector('[value=size]').remove()
+    if (document.querySelector('main.versions,main.projects')) {
       sort.value = 'time'
       direction = -1
     }
@@ -88,25 +112,28 @@
   function translate() {
     const lang = preferredLanguage()
     const labels = Object.fromEntries(keys.map((key, i) => [key, messages[lang][i] || messages.en[i]]))
+    currentLabels = labels
+    document.querySelectorAll('.copy').forEach(b=>b.setAttribute('aria-label', labels.copy + ' SHA-256'))
+    document.querySelectorAll('.download').forEach(b=>b.setAttribute('aria-label', labels.download + ' ' + b.closest('li').querySelector('.file bdi').textContent))
     document.documentElement.lang = lang
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr'
     document.title = document.querySelector('.brand bdi').textContent + ' ' + labels.downloads
     search.placeholder = labels.search
     search.setAttribute('aria-label', labels.search)
     reverse.setAttribute('aria-label', labels.reverse)
-    sort.setAttribute('aria-label', labels.name + ' / ' + labels.size + ' / ' + labels.time)
+    sort.setAttribute('aria-label', [...sort.options].map(o => labels[o.value]).join(' / '))
     document.querySelectorAll('time').forEach(el => {
       el.textContent = new Date(Number(el.dataset.time)*1000).toLocaleString(lang, {dateStyle:'medium',timeStyle:'short'})
     })
     document.querySelectorAll('.size').forEach(el => {
       const bytes = Number(el.dataset.bytes)
-      const i = Math.max(0, Math.min(3, Math.floor(Math.log10(bytes || 1) / 3)))
-      el.textContent = (bytes / 1000 ** i).toLocaleString(lang, {maximumFractionDigits:2}) + ' ' + ['B','KB','MB','GB'][i]
+      const i = Math.max(0, Math.min(4, Math.floor(Math.log2(bytes || 1) / 10)))
+      el.textContent = (bytes / 1024 ** i).toLocaleString(lang, {maximumFractionDigits:2}) + ' ' + ['B','KiB','MiB','GiB','TiB'][i]
       el.title = bytes.toLocaleString(lang) + ' B'
     })
     document.querySelector('nav').setAttribute('aria-label', labels.downloads)
     document.querySelectorAll('[data-i18n]').forEach(node => {
-      node.textContent = labels[node.dataset.i18n]
+      node.textContent = labels[node.dataset.i18n] ?? node.textContent
     })
     countLabel.dataset.label = labels[countLabel.dataset.i18n]
     updateCount()

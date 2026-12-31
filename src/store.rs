@@ -210,6 +210,60 @@ enum OpenMode {
     Migrate,
 }
 
+const RELEASE: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+const INCOMPATIBLE: Error = Error(StatusCode::CONFLICT, "incompatible database release");
+const MIGRATE: Error = Error(
+    StatusCode::CONFLICT,
+    "database upgrade requires a backup and explicit migrate --config before startup",
+);
+
+fn release(tag: &str) -> Result<semver::Version> {
+    semver::Version::parse(tag.strip_prefix('v').ok_or(INCOMPATIBLE)?).map_err(|_| INCOMPATIBLE)
+}
+
+fn has_draft_policy(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('auth_policy') WHERE name='require_dn7_id')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+fn upgrade_release(db: &Connection, legacy: bool) -> Result<()> {
+    if legacy {
+        db.execute_batch(include_str!("v0.1.11.sql"))?;
+        db.execute("INSERT INTO distribution_version VALUES(1,?)", [RELEASE])?;
+    } else {
+        // The pre-release v0.1.11 draft used the same label with a local-login switch.
+        // Consolidate it only during explicit migration, retaining identity records.
+        if has_draft_policy(db)? {
+            db.execute_batch("DROP TABLE IF EXISTS sessions;
+                DROP TABLE IF EXISTS admin;
+                ALTER TABLE auth_policy DROP COLUMN require_dn7_id;
+                ALTER TABLE auth_policy DROP COLUMN admin_group;
+                ALTER TABLE auth_policy ADD COLUMN environment TEXT CHECK(environment IN ('production','debug'));
+                UPDATE auth_policy SET environment='production' WHERE issuer IS NOT NULL OR client_digest IS NOT NULL;
+                CREATE TABLE admin_access_groups(group_id TEXT PRIMARY KEY NOT NULL);")?;
+        }
+        db.execute(
+            "UPDATE distribution_version SET version=? WHERE id=1",
+            [RELEASE],
+        )?;
+    }
+    Ok(())
+}
+
+// Reclaim and cleanup can run back to back. A concurrently spawned process
+// may keep a copy of the open file description until exec closes its descriptors.
+pub(crate) struct MaintenanceLock(File);
+
+impl Drop for MaintenanceLock {
+    fn drop(&mut self) {
+        if self.0.unlock().is_err() {
+            eprintln!("maintenance lock release deferred until close");
+        }
+    }
+}
+
 pub struct Store {
     pub root: PathBuf,
     pub conn: Mutex<Connection>,
@@ -221,11 +275,11 @@ impl Store {
         Self::connect(root, OpenMode::Normal)
     }
 
-    pub fn maintenance_lock(root: &Path) -> Result<File> {
+    pub fn maintenance_lock(root: &Path) -> Result<MaintenanceLock> {
         let file = lock_file(&root.join("maintenance.lock"))?;
         file.try_lock()
             .map_err(|_| Error(StatusCode::CONFLICT, "maintenance in progress"))?;
-        Ok(file)
+        Ok(MaintenanceLock(file))
     }
 
     pub fn for_cleanup(root: &Path) -> Result<Self> {
@@ -270,12 +324,13 @@ impl Store {
             tx.execute_batch(include_str!("v2.sql"))?;
             tx.execute_batch(include_str!("v3.sql"))?;
             tx.execute_batch(include_str!("v4.sql"))?;
+            upgrade_release(&tx, true)?;
             crate::signing::initialize(&tx, root)?;
             tx.commit()?;
         }
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if app != 0x444E3744 || !matches!(version, 1..=4) {
+        if app != 0x444E3744 || !matches!(version, 0..=4) {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "incompatible database, use a fresh DN7 Distribution data directory",
@@ -293,11 +348,25 @@ impl Store {
                 "obsolete projects.description column, see the deployment guide before upgrading",
             ));
         }
-        if version < 4 && mode != OpenMode::Migrate {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "database v1, v2 or v3 requires a backup and explicit migrate --config before startup",
-            ));
+        let legacy = version != 0;
+        let needs_upgrade = if legacy {
+            true
+        } else {
+            let saved: String = db
+                .query_row(
+                    "SELECT version FROM distribution_version WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| INCOMPATIBLE)?;
+            match release(&saved)?.cmp_precedence(&release(RELEASE)?) {
+                std::cmp::Ordering::Greater => return Err(INCOMPATIBLE),
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Equal => saved != RELEASE || has_draft_policy(&db)?,
+            }
+        };
+        if needs_upgrade && mode != OpenMode::Migrate {
+            return Err(MIGRATE);
         }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if mode != "wal" {
@@ -307,15 +376,18 @@ impl Store {
         for n in ["staging", "releases", "uploads"] {
             directory(&root.join(n))?;
         }
-        if version < 4 {
+        if needs_upgrade {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if version == 1 {
                 tx.execute_batch(include_str!("v2.sql"))?;
             }
-            if version < 3 {
+            if legacy && version < 3 {
                 tx.execute_batch(include_str!("v3.sql"))?;
             }
-            crate::signing::upgrade(&tx, root, version)?;
+            if legacy && version < 4 {
+                crate::signing::upgrade(&tx, root, version)?;
+            }
+            upgrade_release(&tx, legacy)?;
             let valid: bool = tx.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
                 [],
@@ -334,7 +406,42 @@ impl Store {
         })
     }
 }
+// Only live operations retain their per-resource mutex.
+#[derive(Default)]
+pub struct KeyedLocks(
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+);
+impl KeyedLocks {
+    // After a release row is deleted, only operations that already held
+    // this lock could still create or move its directory.
+    pub fn active(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| INTERNAL)?
+            .get(id)
+            .is_some_and(|lock| lock.strong_count() > 0))
+    }
+
+    pub async fn acquire(&self, id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        use std::sync::{Arc, Weak};
+        let lock = {
+            let mut map = self.0.lock().map_err(|_| INTERNAL)?;
+            map.retain(|_, lock| lock.strong_count() != 0);
+            match map.get(id).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(tokio::sync::Mutex::new(()));
+                    map.insert(id.to_owned(), Arc::downgrade(&lock));
+                    lock
+                }
+            }
+        };
+        Ok(lock.lock_owned().await)
+    }
+}
 pub struct Inner {
+    pub provider: Option<crate::oidc::Provider>,
     pub readers: Readers,
     pub catalog: arc_swap::ArcSwapOption<crate::public::Catalog>,
     pub refresh: Mutex<()>,
@@ -342,13 +449,23 @@ pub struct Inner {
     pub server: crate::config::Server,
     pub proxy: std::sync::RwLock<crate::proxy::Policy>,
     pub traffic: crate::download::Traffic,
-    pub passwords: tokio::sync::Semaphore,
     pub uploads: crate::releases::UploadSlots,
-    pub batches: crate::releases::BatchLocks,
-    pub logins: Mutex<crate::auth::LoginLimits>,
+    pub batches: KeyedLocks,
 }
 #[derive(Clone)]
 pub struct Site(pub Arc<Inner>);
+
+#[cfg(test)]
+impl Site {
+    /// A concurrent process launch can briefly inherit the open file description
+    /// until exec. Unlock explicitly after the fixture's last request has ended.
+    pub(crate) fn close_for_restart(self) {
+        let site = Arc::into_inner(self.0).expect("fixture still has active requests");
+        drop(site.readers);
+        drop(site.store.conn);
+        site.store._guard.unlock().expect("release fixture lock");
+    }
+}
 impl std::ops::Deref for Site {
     type Target = Inner;
     fn deref(&self) -> &Inner {
@@ -413,6 +530,21 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn maintenance_ends_even_when_another_descriptor_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = Store::maintenance_lock(dir.path()).unwrap();
+        // Model a concurrent command still between fork and exec.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(Store::maintenance_lock(dir.path()).is_err());
+        drop(guard);
+        let next = Store::maintenance_lock(dir.path()).unwrap();
+        drop(inherited);
+        assert!(Store::maintenance_lock(dir.path()).is_err());
+        drop(next);
+        assert!(Store::maintenance_lock(dir.path()).is_ok());
+    }
     #[test]
     fn readers_keep_consistent_snapshots_across_writes() {
         let dir = tempfile::tempdir().unwrap();

@@ -9,13 +9,19 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
 
-pub fn routes() -> Router<Site> {
-    Router::new()
-        .route("/login", post(auth::login))
-        .route("/logout", post(auth::logout))
+pub fn routes(production: bool) -> Router<Site> {
+    let mut routes = Router::new().route("/logout", post(crate::oidc::logout::start));
+    if production {
+        routes = routes
+            .route("/changes", get(crate::oidc::events::changes))
+            .route("/account-link", post(crate::oidc::logout::account))
+            .route(
+                "/settings/access",
+                get(crate::oidc::access::list).put(crate::oidc::access::save),
+            );
+    }
+    routes
         .route("/me", get(auth::me))
-        .route("/account", put(auth::change))
-        .route("/password", post(auth::change))
         .route("/projects", get(projects).post(create_project))
         .route("/projects/{project}/storage", put(crate::quota::storage))
         .route("/releases/{id}/keep", put(crate::quota::retain))
@@ -89,6 +95,7 @@ async fn projects(State(s): State<Site>) -> Reply {
 }
 async fn create_project(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Json(v): Json<Create>,
 ) -> Result<(StatusCode, Json<serde_json::Value>)> {
     let slug = &v.slug;
@@ -105,16 +112,18 @@ async fn create_project(
         return Err(BAD);
     }
     s.catalog_change(|db| {
+        admin.check(db)?;
         db.execute(
             "INSERT INTO projects(slug,name,updated) VALUES(?,?,?)",
             params![slug, v.name.trim(), now()],
         )?;
-        event(db, "admin", "project_created", slug)
+        event(db, &admin.actor(), "project_created", slug)
     })?;
     Ok((StatusCode::CREATED, Json(json!({"slug":slug}))))
 }
 async fn edit_project(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Path(project): Path<String>,
     Json(v): Json<Edit>,
 ) -> Reply {
@@ -122,6 +131,7 @@ async fn edit_project(
         return Err(BAD);
     }
     s.catalog_change(|db| {
+        admin.check(db)?;
         if db.execute(
             "UPDATE projects SET name=?,enabled=?,updated=? WHERE slug=?",
             params![v.name.trim(), v.enabled, now(), project],
@@ -131,7 +141,7 @@ async fn edit_project(
         }
         event(
             db,
-            "admin",
+            &admin.actor(),
             if v.enabled {
                 "project_updated"
             } else {
@@ -154,6 +164,7 @@ struct ConfirmDelete {
 // key with the delete permission can never use it.
 async fn delete_project(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Path(project): Path<String>,
     input: Option<Json<ConfirmDelete>>,
 ) -> Reply {
@@ -162,6 +173,7 @@ async fn delete_project(
         return Err(BAD);
     }
     s.catalog_change(|db| {
+        admin.check(db)?;
         // A delayed confirmation must not delete a replacement with the same path.
         let created_id: i64 = db.query_row(
             "SELECT coalesce((SELECT max(id) FROM events
@@ -187,7 +199,7 @@ async fn delete_project(
         if db.execute("DELETE FROM projects WHERE slug=?", [&project])? != 1 {
             return Err(MISSING);
         }
-        event(db, "admin", "project_deleted", &project)
+        event(db, &admin.actor(), "project_deleted", &project)
     })?;
     Ok(Json(json!({"ok":true})))
 }
@@ -213,6 +225,7 @@ async fn keys(State(s): State<Site>) -> Reply {
 }
 async fn create_key(
     State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
     Json(v): Json<Key>,
 ) -> Result<(StatusCode, Json<serde_json::Value>)> {
     let mut perms = v
@@ -235,6 +248,7 @@ async fn create_key(
     let key = format!("dn7_{}", token()?);
     let id = token()?;
     s.db(|db| {
+        admin.check(db)?;
         if db.execute(
             "INSERT INTO keys(id,project,name,digest,prefix,permissions,expires,created)
             SELECT ?,slug,?,?,?,?,?,?
@@ -253,7 +267,7 @@ async fn create_key(
         {
             return Err(MISSING);
         }
-        event(db, "admin", "key_created", &id)
+        event(db, &admin.actor(), "key_created", &id)
     })?;
     Ok((StatusCode::CREATED, Json(json!({"id":id,"key":key}))))
 }
@@ -261,7 +275,12 @@ async fn create_key(
 struct Action {
     action: String,
 }
-async fn key_action(State(s): State<Site>, Path(id): Path<String>, Json(v): Json<Action>) -> Reply {
+async fn key_action(
+    State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
+    Path(id): Path<String>,
+    Json(v): Json<Action>,
+) -> Reply {
     let status = match v.action.as_str() {
         "revoke" => "revoked",
         "disable" => "disabled",
@@ -269,6 +288,7 @@ async fn key_action(State(s): State<Site>, Path(id): Path<String>, Json(v): Json
         _ => return Err(BAD),
     };
     s.db(|db| {
+        admin.check(db)?;
         if db.execute(
             "UPDATE keys SET status=? WHERE id=? AND status<>'revoked'",
             params![status, id],
@@ -276,7 +296,7 @@ async fn key_action(State(s): State<Site>, Path(id): Path<String>, Json(v): Json
         {
             return Err(CONFLICT);
         }
-        event(db, "admin", &format!("key_{status}"), &id)
+        event(db, &admin.actor(), &format!("key_{status}"), &id)
     })?;
     Ok(Json(json!({"ok":true})))
 }
@@ -306,7 +326,11 @@ enum Card {
     },
 }
 
-async fn patch_settings(State(s): State<Site>, Json(card): Json<Card>) -> Reply {
+async fn patch_settings(
+    State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
+    Json(card): Json<Card>,
+) -> Reply {
     s.settings_change(|db| {
         let current = settings(db)?;
         let next = match card {
@@ -347,13 +371,18 @@ async fn patch_settings(State(s): State<Site>, Json(card): Json<Card>) -> Reply 
                 ..current
             },
         };
-        save_settings(db, next)
+        save_settings(db, &admin, next)
     })
 }
-async fn update_settings(State(s): State<Site>, Json(v): Json<Settings>) -> Reply {
-    s.settings_change(|db| save_settings(db, v))
+async fn update_settings(
+    State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
+    Json(v): Json<Settings>,
+) -> Reply {
+    s.settings_change(|db| save_settings(db, &admin, v))
 }
-fn save_settings(db: &rusqlite::Connection, v: Settings) -> Reply {
+fn save_settings(db: &rusqlite::Connection, admin: &auth::Admin, v: Settings) -> Reply {
+    admin.check(db)?;
     let link = |s: &str| {
         s.len() <= 512 && s.starts_with("https://") && s.parse::<axum::http::Uri>().is_ok()
     };
@@ -380,7 +409,7 @@ fn save_settings(db: &rusqlite::Connection, v: Settings) -> Reply {
         "UPDATE site SET settings=?",
         [serde_json::to_string(&v).map_err(|_| INTERNAL)?],
     )?;
-    event(db, "admin", "settings_updated", "")?;
+    event(db, &admin.actor(), "settings_updated", "")?;
     Ok(Json(json!({"ok":true})))
 }
 async fn overview(State(s): State<Site>) -> Reply {

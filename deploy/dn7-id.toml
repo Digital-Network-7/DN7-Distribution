@@ -1,0 +1,14 @@
+# Example for the production domain. Set the real reverse proxy address
+# and mount all three credential files read-only for the service user.
+[server]
+listen = "0.0.0.0:8080"
+data_dir = "/data"
+trusted_proxy = "192.0.2.10"
+public_origin = "https://dist.dn7.cn"
+
+# DN7 ID v0.1.9. System administrators can grant additional groups access in the console.
+[dn7_id]
+environment = "production"
+client_id_file = "/run/secrets/dn7_id_client"
+client_secret_file = "/run/secrets/dn7_id_secret"
+event_secret_file = "/run/secrets/dn7_id_events"

@@ -46,19 +46,17 @@ jobs:
             echo "./dn7-distribution-$GITHUB_REF_NAME-linux-\$(uname -m)"
             echo '```'
             echo
-            echo '首次启动按提示为 `admin` 设置密码。配置 `config.toml` 和站点数据 `data/` 保存在程序旁，后续直接运行同一个文件。'
+            echo '首次启动会在程序旁生成 `config.toml` 和 `data/`。默认下载站地址为 `http://127.0.0.1:8080/`。'
             echo
-            echo '下载站 `http://127.0.0.1:8080/`，管理后台 `http://127.0.0.1:8080/admin/`。'
+            echo '管理后台使用 DN7 ID v0.1.9 内部应用接口。正式站优先静默登录，需要交互时打开登录弹窗。访问 `/admin/` 前请先配置 HTTPS 和内部应用。默认仅系统管理员可进入，正式站可额外授权身份组。本地调试使用独立凭据且仅限系统管理员。'
             echo
-            echo '下载每次最多读取 64 KiB，分片发送上限为 32 KiB。高并发且受全站带宽限制时，按 8 毫秒对齐较长的等待，减少 CPU 唤醒。'
-            echo
-            echo '全站下载并发默认 0（不限），带宽仍为 100 Mbps。保留已保存的限制。回退旧版前，请先把已保存的全站并发 0 改为正数。'
+            echo '公开下载、版本查询和项目 API Key 发布不依赖管理员登录。'
             echo
             echo "[反馈问题](https://github.com/$GITHUB_REPOSITORY/issues/new?template=bug_report.yml) 时请附上复现步骤。分享日志前请移除敏感信息。"
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前请备份并验证恢复。从 v0.1.5 至 v0.1.9 升级沿用数据库 v4，无需迁移。保存新版设置后，回退需恢复兼容的站点设置。更早的数据库请先按[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#公开-api-限流与回退)升级。"
+            echo "升级前先备份并验证恢复，再用目标程序对停服副本执行迁移。数据库跟随软件版本，旧账号和登录会话将删除，保留项目、版本、文件、Key 和操作记录。详见[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#v0111-数据库升级)。"
             echo
             echo '### SHA-256'
             echo '```text'

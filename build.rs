@@ -31,11 +31,21 @@ fn main() -> std::io::Result<()> {
         "admin/charts.js",
         "admin/admin.css",
         "admin/admin.js",
+        "admin/signin.js",
+        "admin/signin.html",
         "public/index.html",
         "admin/index.html",
     ] {
         let (group, name) = src.split_once('/').unwrap();
         let mut body = fs::read_to_string(format!("web/{src}"))?;
+        if name == "admin.js" {
+            body = [
+                fs::read_to_string("web/admin/identity.js")?,
+                fs::read_to_string("web/admin/model.js")?,
+                body,
+            ]
+            .join("\n");
+        }
         for (path, url) in &urls {
             body = body.replace(path, url);
         }
@@ -52,8 +62,13 @@ fn main() -> std::io::Result<()> {
                 ),
             )?;
         }
-        if name == "index.html" {
-            fs::write(out.join(format!("{group}.html")), body)?;
+        if name.ends_with(".html") {
+            let output = if name == "index.html" {
+                format!("{group}.html")
+            } else {
+                name.into()
+            };
+            fs::write(out.join(output), body)?;
             continue;
         }
         let path = format!("/assets/{name}");

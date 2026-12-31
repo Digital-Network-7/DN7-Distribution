@@ -15,6 +15,86 @@ const MAX_BYTES: u64 = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub server: Server,
+    pub dn7_id: Option<IdConfig>,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    #[default]
+    Production,
+    Debug,
+}
+impl Environment {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Debug => "debug",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdConfig {
+    #[serde(default)]
+    pub environment: Environment,
+    pub client_id_file: PathBuf,
+    pub client_secret_file: PathBuf,
+    pub event_secret_file: Option<PathBuf>,
+}
+pub struct Credentials {
+    pub client: zeroize::Zeroizing<String>,
+    pub secret: zeroize::Zeroizing<String>,
+    pub events: Option<zeroize::Zeroizing<String>>,
+}
+impl IdConfig {
+    pub fn credentials(&self) -> crate::store::Result<Credentials> {
+        use crate::store::BAD;
+        fn read(path: &Path) -> crate::store::Result<zeroize::Zeroizing<String>> {
+            let file = File::open(path).map_err(|_| BAD)?;
+            let info = file.metadata().map_err(|_| BAD)?;
+            if !info.is_file() || info.len() > 1024 {
+                return Err(BAD);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if info.permissions().mode() & 0o077 != 0 {
+                    return Err(BAD);
+                }
+            }
+            let mut value = zeroize::Zeroizing::new(String::new());
+            file.take(1025)
+                .read_to_string(&mut value)
+                .map_err(|_| BAD)?;
+            let len = value.trim_end_matches(['\r', '\n']).len();
+            value.truncate(len);
+            if !(1..=1024).contains(&value.len()) || !value.bytes().all(|c| c.is_ascii_graphic()) {
+                return Err(BAD);
+            }
+            Ok(value)
+        }
+        let client = read(&self.client_id_file)?;
+        let secret = read(&self.client_secret_file)?;
+        let events = self.event_secret_file.as_deref().map(read).transpose()?;
+        let debug = self.environment == Environment::Debug;
+        if !client.starts_with("dn7_")
+            || client.starts_with("dn7_dev_") != debug
+            || secret.len() < 32
+            || events.is_none() != debug
+            || events
+                .as_ref()
+                .is_some_and(|e| e.len() < 32 || e == &secret)
+        {
+            return Err(BAD);
+        }
+        Ok(Credentials {
+            client,
+            secret,
+            events,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,6 +146,18 @@ fn local_config_is_created_once() {
 fn data() -> PathBuf {
     "data".into()
 }
+fn debug_host(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_private(),
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    }
+}
+fn production_host(host: &str) -> bool {
+    host.trim_end_matches('.')
+        .eq_ignore_ascii_case("dist.dn7.cn")
+}
+
 pub(crate) fn load(path: &Path) -> Result<Config, String> {
     let file = File::open(path).map_err(|err| format!("cannot open file ({err})"))?;
     if !file.metadata().is_ok_and(|info| info.is_file()) {
@@ -88,7 +180,7 @@ pub(crate) fn load(path: &Path) -> Result<Config, String> {
                 .count()
                 + 1
         });
-        format!("invalid [server] configuration near line {line}")
+        format!("invalid configuration near line {line}")
     })?;
     let server = &mut c.server;
     if server.data_dir.as_os_str().is_empty()
@@ -109,6 +201,9 @@ pub(crate) fn load(path: &Path) -> Result<Config, String> {
         {
             return Err("public_origin must be an HTTPS origin without a path".into());
         }
+        if uri.host().is_some_and(production_host) && c.dn7_id.is_none() {
+            return Err("dist.dn7.cn requires dn7_id authentication".into());
+        }
     }
     if server.trusted_proxy.is_some()
         && (server.public_origin.is_none() || server.tls_cert.is_some())
@@ -116,6 +211,32 @@ pub(crate) fn load(path: &Path) -> Result<Config, String> {
         return Err("a trusted proxy requires public_origin and plain upstream HTTP".into());
     }
     let base = path.parent().unwrap_or_else(|| Path::new("."));
+    if let Some(dn7_id) = &mut c.dn7_id {
+        let origin = server
+            .public_origin
+            .as_deref()
+            .ok_or("dn7_id requires public_origin")?;
+        let parsed = url::Url::parse(origin).map_err(|_| "invalid public_origin")?;
+        if parsed.origin().ascii_serialization() != origin {
+            return Err("use a canonical HTTPS origin for dn7_id".into());
+        }
+        let debug = dn7_id.environment == Environment::Debug;
+        if debug && !parsed.host().is_some_and(debug_host) {
+            return Err("debug requires an HTTPS localhost, loopback or private IP origin".into());
+        }
+        if dn7_id.event_secret_file.is_some() == debug {
+            return Err("only production requires a DN7 ID event secret".into());
+        }
+        for file in [&mut dn7_id.client_id_file, &mut dn7_id.client_secret_file]
+            .into_iter()
+            .chain(dn7_id.event_secret_file.iter_mut())
+        {
+            if file.as_os_str().is_empty() {
+                return Err("missing dn7_id credential file".into());
+            }
+            *file = base.join(&*file);
+        }
+    }
     server.data_dir = base.join(&server.data_dir);
     for file in [&mut server.tls_cert, &mut server.tls_key]
         .into_iter()

@@ -40,6 +40,11 @@ struct Row {
     stamp: i64,
     bytes: Option<u64>,
     digest: String,
+    latest: Option<String>,
+    pointers: Vec<String>,
+    platforms: std::collections::BTreeSet<String>,
+    count: usize,
+    total: u64,
 }
 enum Page {
     Dir(Bytes),
@@ -171,6 +176,26 @@ impl CatalogData {
                 }
             }
         }
+        // Derive the public labels from the same immutable snapshot as /latest.json.
+        for root in &mut catalog.index {
+            let project = catalog.projects.get_mut(&root.name).ok_or(INTERNAL)?;
+            root.latest = project.pointers.get("latest").map(|p| p.target.clone());
+            for v in &mut project.versions {
+                for (name, p) in &project.pointers {
+                    if p.target == v.name {
+                        v.pointers.push(name.clone());
+                    }
+                }
+                let files = &project.releases.get(&v.name).ok_or(INTERNAL)?.files.by_path;
+                v.count = files.len();
+                for entry in files.values() {
+                    v.total = v.total.saturating_add(entry.info.len);
+                    if let Some(os) = entry.platform().0 {
+                        root.platforms.insert(platform_label(os).to_owned());
+                    }
+                }
+            }
+        }
         let mut deleted =
             db.prepare("SELECT project,version,id,purge FROM releases WHERE status='removed'")?;
         let mut cursor = deleted.query([])?;
@@ -289,13 +314,22 @@ impl Catalog {
                 Some((folder, _)) => (folder, None, String::new()),
                 None => (rest, Some(file.len), file.digest.clone()),
             };
-            children.entry(name).or_insert_with(|| Row {
+            let child = children.entry(name).or_insert_with(|| Row {
                 name: name.into(),
                 stamp: release.stamp,
                 bytes,
                 digest,
                 ..Row::default()
             });
+            let (os, arch) = entry.platform();
+            if let Some(os) = os {
+                child.platforms.insert(platform_label(os).into());
+            }
+            if bytes.is_some() {
+                child.title = arch.unwrap_or_default().into();
+            }
+            child.count += 1;
+            child.total = child.total.saturating_add(file.len);
         }
         if children.is_empty() {
             return Err(MISSING);
@@ -305,6 +339,36 @@ impl Catalog {
     }
 }
 
+fn platform_label(os: &str) -> &str {
+    match os {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "android" => "Android",
+        "ios" => "iOS",
+        "freebsd" => "FreeBSD",
+        "openbsd" => "OpenBSD",
+        "netbsd" => "NetBSD",
+        "dragonfly" => "DragonFly BSD",
+        "solaris" => "Solaris",
+        "aix" => "AIX",
+        "haiku" => "Haiku",
+        _ => os,
+    }
+}
+fn badges(row: &Row, with_arch: bool) -> String {
+    let mut out = String::new();
+    for name in &row.platforms {
+        let _ = write!(out, r#"<bdi>{}</bdi>"#, esc(name));
+    }
+    if with_arch && !row.title.is_empty() {
+        let _ = write!(out, r#"<bdi>{}</bdi>"#, esc(&row.title));
+    }
+    if out.is_empty() {
+        out.push('—');
+    }
+    out
+}
 fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
     let icons = crate::assets::ICONS;
     let mut trail = String::new();
@@ -313,6 +377,9 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
         path.push_str(&encode(name));
         path.push('/');
         let _ = write!(trail, "<a href=\"{path}\">{}</a><span>/</span>", esc(name));
+    }
+    if segments.is_empty() {
+        trail.push_str(r#"<span data-i18n="downloads">Downloads</span>"#);
     }
     let mut body = String::new();
     if !segments.is_empty() {
@@ -346,9 +413,71 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
         };
         body.push_str("<ul id=\"items\">");
         for r in rows {
-            let (icon, end, attr, meta) = match r.bytes {
-                Some(n) => (
-                    match r
+            let name = esc(&r.name);
+            let end = if r.bytes.is_some() { "" } else { "/" };
+            let link = format!("{path}{}{end}", encode(&r.name));
+            let _ = write!(
+                body,
+                r#"<li data-size="{}" data-time="{}">"#,
+                r.bytes.unwrap_or(r.total),
+                r.stamp
+            );
+            let time = format!(r#"<time data-time="{0}">{0}</time>"#, r.stamp);
+            let size = format!(
+                r#"<span class="size" data-bytes="{0}">{0} B</span>"#,
+                r.bytes.unwrap_or(r.total)
+            );
+            if r.bytes.is_none() {
+                let _ = write!(
+                    body,
+                    r#"<a class="directory" href="{link}"><svg aria-hidden="true"><use href="{icons}#folder"/></svg><span><bdi dir="ltr">{name}/</bdi>"#
+                );
+                if segments.is_empty() && !r.title.is_empty() {
+                    let _ = write!(body, "<small>{}</small>", esc(&r.title));
+                }
+                body.push_str("</span>");
+                for pointer in &r.pointers {
+                    let _ = write!(body, r#"<bdi class="pointer {0}">{0}</bdi>"#, esc(pointer));
+                }
+                let _ = write!(
+                    body,
+                    r#"<svg class="go" aria-hidden="true"><use href="{icons}#next"/></svg></a>"#
+                );
+            }
+            match segments.len() {
+                0 => {
+                    if let Some(v) = &r.latest {
+                        let _ = write!(
+                            body,
+                            r#"<a class="latest-version" href="{link}latest/"><bdi>{}</bdi></a>"#,
+                            esc(v)
+                        );
+                    } else {
+                        body.push_str("<span>—</span>");
+                    }
+                    let _ = write!(
+                        body,
+                        r#"<span class="platform">{}</span>{time}"#,
+                        badges(r, false)
+                    );
+                }
+                1 => {
+                    let channel = esc(&r.title);
+                    let _ = write!(
+                        body,
+                        r#"<span><span class="channel {channel}" data-i18n="{channel}">{channel}</span></span><span class="quantity">{}</span>{size}{time}"#,
+                        r.count
+                    );
+                }
+                _ if r.bytes.is_none() => {
+                    let _ = write!(
+                        body,
+                        r#"<span class="platform">{}</span>{size}{time}"#,
+                        badges(r, false)
+                    );
+                }
+                _ => {
+                    let icon = match r
                         .name
                         .rsplit_once('.')
                         .map_or("", |(_, ext)| ext)
@@ -358,45 +487,19 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
                         "zip" | "gz" | "xz" | "tar" | "7z" | "dmg" | "pkg" | "deb" | "rpm" => {
                             "package"
                         }
-                        "exe" | "bin" | "sh" | "msi" => "binary",
+                        "exe" | "bin" | "sh" | "msi" | "" => "binary",
                         _ => "file",
-                    },
-                    "",
-                    " download",
-                    format!("<span class=\"size\" data-bytes=\"{n}\">{n} B</span>"),
-                ),
-                None if segments.len() == 1 => {
-                    let channel = esc(&r.title);
-                    (
-                        "folder",
-                        "/",
-                        " class=\"directory\"",
-                        format!(r#"<span class="channel {channel}">{channel}</span>"#),
-                    )
+                    };
+                    let _ = write!(
+                        body,
+                        r#"<a class="file" href="{link}" download><svg aria-hidden="true"><use href="{icons}#{icon}"/></svg><bdi dir="ltr">{name}</bdi></a>
+                        <span class="platform">{}</span>{size}
+                        <a class="download" href="{link}" download aria-label="Download {name}"><svg aria-hidden="true"><use href="{icons}#download"/></svg><span data-i18n="download">Download</span></a>
+                        <div class="digest" dir="ltr"><strong>SHA-256</strong><code>{}</code><button hidden type="button" class="copy" aria-label="Copy SHA-256"></button></div>"#,
+                        badges(r, true),
+                        esc(&r.digest)
+                    );
                 }
-                None => ("folder", "/", " class=\"directory\"", esc(&r.title)),
-            };
-            let action = if r.bytes.is_some() {
-                "download"
-            } else {
-                "next"
-            };
-            let name = esc(&r.name);
-            let link = format!("{path}{}{end}", encode(&r.name));
-            let _ = write!(
-                body,
-                r#"<li data-size="{}" data-time="{}"><a{attr} href="{link}"><svg aria-hidden="true"><use href="{icons}#{icon}"/></svg><bdi dir="ltr">{name}{end}</bdi><svg class="go" aria-hidden="true"><use href="{icons}#{action}"/></svg></a><span class="meta">{meta}</span><time data-time="{}">{}</time>"#,
-                r.bytes.unwrap_or(0),
-                r.stamp,
-                r.stamp,
-                r.stamp
-            );
-            if r.bytes.is_some() {
-                let _ = write!(
-                    body,
-                    "<details><summary>SHA-256</summary><code>{}</code></details>",
-                    r.digest
-                );
             }
             body.push_str("</li>");
         }
@@ -419,11 +522,13 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
                 "crumbs" => out.push_str(&trail),
                 "listing" => out.push_str(&body),
                 "count" => out.push_str(&rows.len().to_string()),
-                "metaKey" => out.push_str(match segments.len() {
-                    0 => "contents",
-                    1 => "type",
-                    _ => "size",
+                "kind" => out.push_str(match segments.len(){0=>"projects",1=>"versions",_=>"files"}),
+                "columns"=>out.push_str(match segments.len(){
+                    0=>r#"<span data-i18n="latest">Latest version</span><span data-i18n="platform">Platform</span><span data-i18n="time">Updated</span>"#,
+                    1=>r#"<span data-i18n="type">Type</span><span data-i18n="files">Files</span><span data-i18n="size">Size</span><span data-i18n="time">Updated</span>"#,
+                    _=>r#"<span data-i18n="platform">Platform</span><span data-i18n="size">Size</span><span data-i18n="download">Download</span>"#,
                 }),
+                "product"=>if c.title=="DN7" {out.push_str("<span>/</span><b>Distribution</b>");},
                 "countKey" => out.push_str(if segments.len() >= 2 {
                     "items"
                 } else {

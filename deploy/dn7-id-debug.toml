@@ -1,0 +1,13 @@
+# Local HTTPS only. Use a private directory outside the tracked configuration.
+[server]
+listen = "127.0.0.1:8443"
+public_origin = "https://localhost:8443"
+data_dir = "data"
+tls_cert = "localhost.pem"
+tls_key = "localhost.key"
+
+# DN7 ID v0.1.9. Debug sign-in is limited to system administrators.
+[dn7_id]
+environment = "debug"
+client_id_file = "client"
+client_secret_file = "secret"

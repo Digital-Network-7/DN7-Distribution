@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录分发管理 · DN7</title>
+  <link rel="icon" href="/assets/dn7.svg">
+  <link rel="stylesheet" href="/assets/admin.css">
+  <script defer src="https://id.dn7.cn/dn7-id.js"></script>
+  <script defer src="/assets/signin.js"></script>
+</head>
+<body class="signin" data-auth="dn7_browser">
+  <header class="bar"><div class="bar-content"><strong><img src="/assets/dn7.svg" width="34" height="34" alt=""><span>DN7 <b>分发管理</b></span></strong></div></header>
+  <main>
+    <section class="identity-error" aria-live="polite">
+      <small>DN7 Distribution</small>
+      <h1 id="title">正在确认登录状态</h1>
+      <p id="detail">使用 DN7 ID 登录分发管理后台。</p>
+      <div class="actions"><a href="/">返回下载站</a><a id="alternate" href="/admin/oidc/login">前往 DN7 ID 登录</a></div>
+    </section>
+    <dialog id="signin" aria-labelledby="dialog-title">
+      <header><h2 id="dialog-title">登录分发管理</h2><button type="button" id="cancel" aria-label="关闭登录窗口">×</button></header>
+      <div id="form"></div>
+    </dialog>
+  </main>
+</body>
+</html>

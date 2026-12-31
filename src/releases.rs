@@ -234,7 +234,7 @@ pub async fn set_platform(
         if changed {
             event(
                 db,
-                &grant.owner,
+                &grant.actor,
                 "platform_changed",
                 &format!("{id}/{file}"),
             )?;
@@ -343,7 +343,7 @@ async fn begin(
                 ])?;
             }
         }
-        event(db, &g.owner, "staged", &format!("{project}/{}", b.version))?;
+        event(db, &g.actor, "staged", &format!("{project}/{}", b.version))?;
         Ok((StatusCode::CREATED, Json(result(db, &id)?), Some(id)))
     })?;
     if let Some(id) = pending {
@@ -437,8 +437,10 @@ async fn upload(
     };
     let tmp = tempfile::NamedTempFile::new_in(s.store.root.join("uploads"))?;
     receive(&tmp, body, expected, &digest).await?;
+    a.recheck(&s).await?;
     s.db(|db| {
-        if authorize(db, &id, &a.grant(db)?, "upload")? != "pending" {
+        let grant = a.grant(db)?;
+        if authorize(db, &id, &grant, "upload")? != "pending" {
             return Err(CONFLICT);
         }
         if db.execute("UPDATE files SET ready=1 WHERE id=? AND ready=0", [&file])? == 1 {
@@ -446,6 +448,7 @@ async fn upload(
             if !dir.symlink_metadata()?.is_dir() {
                 return Err(BAD);
             }
+            event(db, &grant.actor, "uploaded", &file)?;
             tmp.persist(dir.join(file)).map_err(|_| INTERNAL)?;
             sync_dir(&dir)?;
             db.execute(
@@ -556,41 +559,6 @@ pub fn expected(db: &Connection, id: &str) -> Result<Vec<(String, u64, String)>>
         .collect::<rusqlite::Result<_>>()?)
 }
 
-// Only active batches retain locks. Unrelated uploads and publications can proceed.
-#[derive(Default)]
-pub struct BatchLocks(
-    std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-);
-impl BatchLocks {
-    // After a release row is deleted, only operations that already held
-    // this lock could still create or move its directory.
-    pub fn active(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|_| INTERNAL)?
-            .get(id)
-            .is_some_and(|lock| lock.strong_count() > 0))
-    }
-
-    async fn acquire(&self, id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        use std::sync::{Arc, Weak};
-        let lock = {
-            let mut map = self.0.lock().map_err(|_| INTERNAL)?;
-            map.retain(|_, lock| lock.strong_count() != 0);
-            match map.get(id).and_then(Weak::upgrade) {
-                Some(lock) => lock,
-                None => {
-                    let lock = Arc::new(tokio::sync::Mutex::new(()));
-                    map.insert(id.to_owned(), Arc::downgrade(&lock));
-                    lock
-                }
-            }
-        };
-        Ok(lock.lock_owned().await)
-    }
-}
-
 async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Reply {
     let guard = s.batches.acquire(&id).await?;
     let files = s.db(|db| {
@@ -636,13 +604,14 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
         })
         .await
         .map_err(|_| INTERNAL)??;
+        a.recheck(&s).await?;
         s.catalog_change(|db| {
             let g = a.grant(db)?;
             if authorize(db, &id, &g, "publish")? != "pending" {
                 return Err(CONFLICT);
             }
             let project:String=db.query_row("SELECT project FROM releases WHERE id=?",[&id],|r|r.get(0))?;
-            crate::quota::check(db,&project,0,Some(&g.owner))?;
+            crate::quota::check(db,&project,0,Some(&g.actor))?;
             let url: String = db.query_row(
                 "UPDATE releases SET status='published',updated=?1,
                     published_order=(SELECT coalesce(max(published_order),0)+1 FROM releases WHERE project=?3)
@@ -653,7 +622,7 @@ async fn publish(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
             )?;
             crate::signing::save(db,&id,&signed)?;
             crate::versions::recalculate(db,&project)?;
-            event(db, &g.owner, "published", &url)
+            event(db, &g.actor, "published", &url)
         })?;
         held
     } else {
@@ -678,7 +647,7 @@ async fn discard(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Rep
         {
             return Err(CONFLICT);
         }
-        event(db, &g.owner, "discarded", &id)
+        event(db, &g.actor, "discarded", &id)
     })?;
     // Only reclaim files after commit. A crash or I/O failure can be retried by cleanup.
     let root = s.store.root.clone();
@@ -708,7 +677,7 @@ async fn remove(State(s): State<Site>, a: Actor, Path(id): Path<String>) -> Repl
                 r.get(0)
             })?;
         crate::versions::recalculate(db, &project)?;
-        event(db, &g.owner, "removed", &id)?;
+        event(db, &g.actor, "removed", &id)?;
         Ok(Json(json!({"ok":true})))
     })
 }

@@ -8,6 +8,7 @@ mod config;
 mod diagnostics;
 mod download;
 mod filters;
+mod oidc;
 mod ops;
 mod platform;
 mod proxy;
@@ -19,74 +20,10 @@ mod store;
 mod verify_platform;
 mod versions;
 
-use std::{
-    env,
-    io::{self, IsTerminal, Read},
-    path::Path,
-    process::ExitCode,
-};
+use std::{env, path::Path, process::ExitCode};
 use store::{BAD, Result, Store};
-use zeroize::Zeroizing;
 
-const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup|migrate> --config <path>\n       dn7-distribution init --config <path> [--username <name>]\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--platform <os|-> <arch|->]\n       Use - for one unspecified platform dimension.";
-
-fn read_password_hash() -> Result<String> {
-    let interactive = io::stdin().is_terminal();
-    let mut pw = Zeroizing::new(String::new());
-    if interactive {
-        *pw = rpassword::prompt_password("New admin password: ")?;
-        let confirm = Zeroizing::new(rpassword::prompt_password("Repeat password: ")?);
-        if *pw != *confirm {
-            return Err(store::Error(BAD.0, "passwords do not match"));
-        }
-    } else {
-        io::stdin().take(260).read_to_string(&mut pw)?;
-        if pw.ends_with('\n') {
-            pw.pop();
-            if pw.ends_with('\r') {
-                pw.pop();
-            }
-        }
-    }
-    auth::hash(&pw)
-}
-
-fn init(root: &Path, username: &str) -> Result<()> {
-    auth::validate_username(username)?;
-    let hash = read_password_hash()?;
-    insert_admin(&Store::open(root)?, username, hash)
-}
-
-fn initialize_if_needed(store: &Store) -> Result<()> {
-    let ready: bool = store.conn.lock().map_err(|_| store::INTERNAL)?.query_row(
-        "SELECT EXISTS(SELECT 1 FROM admin)",
-        [],
-        |row| row.get(0),
-    )?;
-    if !ready {
-        eprintln!("First launch: set a password for admin (12–256 bytes).");
-        let hash = loop {
-            match read_password_hash() {
-                Err(e) if e.0 == BAD.0 && io::stdin().is_terminal() => eprintln!("{}", e.1),
-                result => break result?,
-            }
-        };
-        insert_admin(store, "admin", hash)?;
-    }
-    Ok(())
-}
-
-fn insert_admin(store: &Store, username: &str, hash: String) -> Result<()> {
-    let db = store.conn.lock().map_err(|_| store::INTERNAL)?;
-    if db.execute(
-        "INSERT OR IGNORE INTO admin(id,password,username) VALUES(1,?,?)",
-        rusqlite::params![hash, username],
-    )? != 1
-    {
-        return Err(store::CONFLICT);
-    }
-    Ok(())
-}
+const USAGE: &str = "Usage: dn7-distribution  (set up and run beside the executable)\n       dn7-distribution <check|serve|cleanup|migrate> --config <path>\n       dn7-distribution verify --public-key <keyset.json> <mirror> <project> <version|latest|preview> [--platform <os|-> <arch|->]\n       Use - for one unspecified platform dimension.";
 
 fn main() -> ExitCode {
     diagnostics::install();
@@ -120,7 +57,7 @@ async fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let local;
-    let (mode, path, extra) = match args.as_slice() {
+    let (mode, path) = match args.as_slice() {
         [] => {
             local = match config::local_path() {
                 Ok(path) => path,
@@ -131,7 +68,7 @@ async fn run() -> ExitCode {
                     return ExitCode::from(78);
                 }
             };
-            ("start", local.as_path(), args.as_slice())
+            ("start", local.as_path())
         }
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
@@ -141,25 +78,23 @@ async fn run() -> ExitCode {
             println!("dn7-distribution {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        [mode, flag, path, extra @ ..]
+        [mode, flag, path]
             if flag == "--config"
                 && !path.is_empty()
-                && ((mode == "init" && extra.len() == 2 && extra[0] == "--username")
-                    || (extra.is_empty()
-                        && matches!(
-                            mode.to_str(),
-                            Some("check" | "serve" | "init" | "cleanup" | "migrate")
-                        ))) =>
+                && matches!(
+                    mode.to_str(),
+                    Some("check" | "serve" | "cleanup" | "migrate")
+                ) =>
         {
-            (mode.to_str().unwrap(), Path::new(path), extra)
+            (mode.to_str().unwrap(), Path::new(path))
         }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
-    let server = match config::load(path) {
-        Ok(c) => c.server,
+    let config::Config { server, dn7_id } = match config::load(path) {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("Configuration error: {e}");
             return ExitCode::from(78);
@@ -176,6 +111,14 @@ async fn run() -> ExitCode {
                 }
             };
             if mode == "check" {
+                if let Some(dn7_id) = &dn7_id
+                    && dn7_id.credentials().is_err()
+                {
+                    eprintln!(
+                        "Configuration error: invalid DN7 ID credential files or environment"
+                    );
+                    return ExitCode::from(78);
+                }
                 if proxy::Policy::load(&server).is_err() {
                     eprintln!("Configuration error: invalid trusted proxy settings");
                     return ExitCode::from(78);
@@ -183,7 +126,7 @@ async fn run() -> ExitCode {
                 println!("Configuration OK");
                 return ExitCode::SUCCESS;
             }
-            return match app::serve(server, tls, mode == "start").await {
+            return match app::serve(server, dn7_id, tls, mode == "start").await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("Service error: {e}");
@@ -191,12 +134,8 @@ async fn run() -> ExitCode {
                 }
             };
         }
-        "init" => init(
-            root,
-            extra.get(1).map_or("admin", |v| v.to_str().unwrap_or("")),
-        ),
         "cleanup" => ops::cleanup(root),
-        "migrate" => Store::migrate(&server.data_dir),
+        "migrate" => Store::migrate(root),
         _ => unreachable!(),
     };
     match result {

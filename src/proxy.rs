@@ -217,7 +217,11 @@ pub async fn read(State(s): State<Site>) -> Result<Json<Options>> {
     Ok(Json(s.proxy.read().map_err(|_| INTERNAL)?.options.clone()))
 }
 
-pub async fn update(State(s): State<Site>, Json(options): Json<Options>) -> Result<Json<Options>> {
+pub async fn update(
+    State(s): State<Site>,
+    axum::Extension(admin): axum::Extension<crate::auth::Admin>,
+    Json(options): Json<Options>,
+) -> Result<Json<Options>> {
     let policy = options.compile()?;
     let bytes = serde_json::to_vec_pretty(&policy.options).map_err(|_| INTERNAL)?;
     if bytes.len() as u64 > LIMIT {
@@ -231,6 +235,10 @@ pub async fn update(State(s): State<Site>, Json(options): Json<Options>) -> Resu
         // Serialize publication and the swap so concurrent saves cannot put
         // the running service and the next startup on different policies.
         let mut current = s.proxy.write().map_err(|_| INTERNAL)?;
+        s.db(|db| {
+            admin.check(db)?;
+            crate::store::event(db, &admin.actor(), "proxy_update_requested", "")
+        })?;
         file.persist(dir.join(FILE)).map_err(|_| INTERNAL)?;
         *current = policy;
         let saved = current.options.clone();

@@ -43,6 +43,12 @@ fn fixture(level: u32) -> tempfile::TempDir {
     {
         db.execute_batch(sql).unwrap();
     }
+    // Legacy sites stored local login material; the current schema must not.
+    db.execute_batch(
+        "CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT NOT NULL,username TEXT NOT NULL);
+        CREATE TABLE sessions(digest TEXT PRIMARY KEY,expires INTEGER NOT NULL);",
+    )
+    .unwrap();
     db.execute("INSERT INTO signing VALUES(1,?)", [public])
         .unwrap();
     db.execute_batch("INSERT INTO projects(slug,name,updated) VALUES('demo','demo',100);
@@ -127,7 +133,13 @@ fn upgrades_preserve_signer_locks_overrides_and_pending_batches() {
         migrate(root, true);
         let db = Connection::open(root.join("data/distribution.sqlite3")).unwrap();
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(count("PRAGMA user_version"), 4);
+        assert_eq!(count("PRAGMA user_version"), 0);
+        assert_eq!(
+            db.query_row("SELECT version FROM distribution_version", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            concat!("v", env!("CARGO_PKG_VERSION"))
+        );
         assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
         assert_eq!(
             count(
@@ -195,6 +207,143 @@ fn upgrades_preserve_signer_locks_overrides_and_pending_batches() {
 }
 
 #[test]
+fn v4_drops_local_accounts_keeps_audit_and_blocks_downgrade() {
+    let d = fixture(3);
+    let root = d.path();
+    let db = Connection::open(root.join("data/distribution.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/v4.sql")).unwrap();
+    db.execute_batch(
+        "INSERT INTO sessions VALUES('existing',4000000000);
+        INSERT INTO admin(id,password,username) VALUES(1,'old-hash','original');
+        INSERT INTO events(at,actor,action,subject) VALUES(1,'admin','login','');",
+    )
+    .unwrap();
+    let cleanup = || {
+        Command::new(env!("CARGO_BIN_EXE_dn7-distribution"))
+            .current_dir(root)
+            .args(["cleanup", "--config", "site.toml"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!cleanup());
+    migrate(root, true);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('admin','sessions')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT actor FROM events", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "admin"
+    );
+    db.execute(
+        "UPDATE distribution_version SET version='v0.1.11-beta.2'",
+        [],
+    )
+    .unwrap();
+    assert!(!cleanup());
+    migrate(root, true);
+    assert_eq!(
+        db.query_row("SELECT version FROM distribution_version", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        concat!("v", env!("CARGO_PKG_VERSION"))
+    );
+    db.execute(
+        "UPDATE distribution_version SET version='v99.0.0-beta.1'",
+        [],
+    )
+    .unwrap();
+    assert!(!cleanup());
+    migrate(root, false);
+}
+
+#[test]
+fn local_login_removal_and_release_upgrade_commit_together() {
+    let d = fixture(3);
+    let root = d.path();
+    let db = Connection::open(root.join("data/distribution.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/v4.sql")).unwrap();
+    let signer = Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap();
+    let signature = signer.sign(&Sha256::digest(PAYLOAD));
+    db.execute(
+        "UPDATE files SET signature=? WHERE arch='aarch64'",
+        [signature.as_ref()],
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO sessions VALUES('existing',4000000000);
+         INSERT INTO admin(id,password,username) VALUES(1,'old-hash','original');
+         INSERT INTO events(at,actor,action,subject) VALUES(1,'admin','login','');
+         INSERT INTO keys(id,project,name,digest,prefix,permissions,created)
+         VALUES('ci','demo','automation','old-digest','prefix','[]',1);
+         CREATE TABLE dn7_inbox(dummy TEXT);",
+    )
+    .unwrap();
+    fs::write(
+        root.join("site.toml"),
+        r#"[server]
+listen="127.0.0.1:0"
+public_origin="https://dist.dn7.cn"
+[dn7_id]
+client_id_file="client"
+client_secret_file="secret"
+event_secret_file="events"
+"#,
+    )
+    .unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    migrate(root, false);
+    assert_eq!(count("PRAGMA user_version"), 4);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_master WHERE name='auth_policy'"),
+        0
+    );
+    assert_eq!(count("SELECT count(*) FROM sessions"), 1);
+    db.execute_batch("DROP TABLE dn7_inbox").unwrap();
+    migrate(root, true);
+    migrate(root, true);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_master WHERE name IN ('admin','sessions')"),
+        0
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM pragma_table_info('auth_policy') WHERE name IN ('admin_group','require_dn7_id')"
+        ),
+        0
+    );
+    assert_eq!(count("SELECT count(*) FROM events WHERE actor='admin'"), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM keys WHERE digest='old-digest' AND project='demo'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM releases WHERE status='published' AND updated=100"),
+        1
+    );
+    let saved: Vec<u8> = db
+        .query_row(
+            "SELECT signature FROM files WHERE arch='aarch64'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, signature.as_ref());
+    assert_eq!(fs::read(root.join("data/signing.key")).unwrap(), SEED);
+    fs::write(root.join("site.toml"), "[server]\nlisten='127.0.0.1:0'\n").unwrap();
+    migrate(root, true);
+    assert_eq!(count("SELECT count(*) FROM auth_policy"), 1);
+}
+
+#[test]
 fn corruption_and_missing_keys_never_commit_partial_upgrades() {
     for damage in [
         "artifact",
@@ -245,4 +394,44 @@ fn corruption_and_missing_keys_never_commit_partial_upgrades() {
                 .any(|c| c == "signature")
         );
     }
+}
+
+#[test]
+fn existing_identity_profiles_survive_the_explicit_consolidation_of_the_unreleased_schema() {
+    let d = fixture(3);
+    let root = d.path();
+    let db = Connection::open(root.join("data/distribution.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/v4.sql")).unwrap();
+    migrate(root, true);
+    db.execute_batch("INSERT INTO dn7_users VALUES('123','alice','Alice',NULL,1,1,10,11,12);
+        INSERT INTO events(at,actor,action,subject) VALUES(11,'dn7_id:123','login','');
+        CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT NOT NULL,username TEXT NOT NULL);
+        CREATE TABLE sessions(digest TEXT PRIMARY KEY,expires INTEGER NOT NULL);
+        ALTER TABLE auth_policy DROP COLUMN environment;
+        ALTER TABLE auth_policy ADD COLUMN require_dn7_id INTEGER DEFAULT 1;
+        ALTER TABLE auth_policy ADD COLUMN admin_group TEXT;
+        UPDATE auth_policy SET issuer='https://id.dn7.cn',client_digest='bound',admin_group='legacy';
+        DROP TABLE admin_access_groups;").unwrap();
+    migrate(root, true);
+    migrate(root, true);
+    let count = |q: &str| db.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM dn7_users WHERE nickname='Alice'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM events WHERE actor='dn7_id:123'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_master WHERE name IN ('sessions','admin')"),
+        0
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM auth_policy WHERE client_digest='bound' AND environment='production'"
+        ),
+        1
+    );
+    assert_eq!(count("SELECT count(*) FROM admin_access_groups"), 0);
 }

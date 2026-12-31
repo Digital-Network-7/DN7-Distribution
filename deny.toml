@@ -1,5 +1,7 @@
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "ISC", "Zlib", "Unicode-3.0"]
+# Only the CA trust data bundled for DN7 ID. See docs/webpki-roots-LICENSE.md.
+exceptions = [{ crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] }]
 
 [licenses.private]
 ignore = true

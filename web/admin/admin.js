@@ -27,8 +27,6 @@ const paths = {
   refresh: 'M20 5v5h-5M4 19v-5h5M20 10a8 8 0 0 0-14-3M4 14a8 8 0 0 0 14 3',
   descending: 'M4 6h9M4 11h6M4 16h3M17 5v14m-4-4 4 4 4-4',
   ascending: 'M4 6h3M4 11h6M4 16h9M17 19V5m-4 4 4-4 4 4',
-  eye: 'M2 12Q12-3 22 12Q12 27 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
-  eyeOff: 'M3 3l18 18M6 6.5Q4 8 2 12q7 11 15 5.5M10 5q7-1 12 7l-2.5 3.5M9 10q-1 6 5 5',
   shield: 'M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6',
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   projects: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18',
@@ -42,7 +40,6 @@ const paths = {
 }
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`
 for (const tab of document.querySelectorAll('[data-tab]')) tab.insertAdjacentHTML('afterbegin',icon(tab.dataset.tab))
-$('.bar a').insertAdjacentHTML('beforeend',icon('external'))
 $('#logout').innerHTML = icon('exit')
 const permissionNames = { upload:'上传', publish:'发布', read:'读取清单', delete:'删除版本', classify:'修改版本分类' }
 const scope = p => `<bdi>${escapeHtml(p.name)}</bdi> <code>/${escapeHtml(p.slug)}/</code>`
@@ -52,23 +49,102 @@ const titles = { overview: '概览', projects: '项目', keys: 'API Key', settin
 const states = { enabled: '已启用', pending: '待发布', published: '已发布', removed: '已下架',
   active: '生效中', disabled: '已禁用', revoked: '已撤销', expired: '已过期' }
 const empty = text => `<p class="empty">${text}</p>`
-const buttonIcons = { issue:'plus', new:'plus', copy:'copy', edit:'edit', upload:'upload', keyPage:'keys' }
+const buttonIcons = { idLink:'external', issue:'plus', new:'plus', copy:'copy', edit:'edit', upload:'upload', keyPage:'keys' }
 const button = (task, text, kind = '', id = '') =>
   `<button type="button" class="${kind}" data-task="${task}" data-id="${escapeHtml(id)}">${buttonIcons[task] ? icon(buttonIcons[task]) : kind.includes('breadcrumb') ? icon('back') : ''}${escapeHtml(text)}</button>`
 const field = (name, label, value = '', attrs = 'required') =>
   `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`
 const dropdown = (attrs, options) =>
   `<span class="dropdown"><select ${attrs}>${options}</select>${icon('down')}</span>`
-const heading = (title, actions = '') =>
-  `<div class="row page-heading"><h1>${escapeHtml(title)}</h1><div class="actions">${actions}</div></div>`
+const heading = (title, actions = '', parent = '') =>
+  `<div class="row page-heading">
+    <div class="crumbs"><a href="/" target="_blank" rel="noopener" title="打开下载站">${icon('network')}<bdi>${escapeHtml(location.host)}</bdi></a>
+    <span>/</span>${parent ? parent + '<span>/</span>' : ''}<h1>${escapeHtml(title)}</h1></div>
+    <div class="actions">${actions}</div></div>`
 const row = (left, right) =>
   `<div class="row list"><div>${left}</div><div class="actions">${right}</div></div>`
 const quotaBadge = p => p.limit_bytes > 0 && p.used_bytes > p.limit_bytes
   ? '<span class="badge warning">已超限</span>' : ''
 const badge = status => `<span class="badge ${status}">${states[status]}</span>`
 
-let username, lastProject, current, projects, keys, selected, timer, generation = 0
-const catalogDefaults = { query:'',status:'all',order:'name',desc:false,pageSize:5,page:1 }
+let lastProject, current, projects, keys, selected, timer, generation = 0
+const activity = activityMarker(fn => setTimeout(fn, 0))
+let identity, blocked = false
+const watcher = identityMonitor(
+  (path, signal) => api(path, undefined, 'GET', signal),
+  me => {
+    if (identity && me.id !== identity.id) return location.replace('/admin/')
+    renderIdentity(me)
+    if ($('#id-account')) renderAccount()
+  },
+  e => suspend(e.status || 503)
+)
+for (const event of ['click', 'submit', 'change', 'keydown']) {
+  document.addEventListener(event, activity.record, true)
+}
+const resume = () => {
+  if (document.hidden || blocked) watcher.stop()
+  else if (identity) watcher.start(true, !identity.debug)
+}
+document.addEventListener('visibilitychange', resume)
+window.addEventListener('focus', resume)
+window.addEventListener('pagehide', watcher.stop)
+window.addEventListener('pageshow', e => { if (e.persisted) resume() })
+function suspend(status) {
+  if (blocked) return
+  blocked = true
+  watcher.stop()
+  identity = null
+  clearConsole()
+  const [title, detail] = ({
+    401: ['登录已失效','请重新使用 DN7 ID 登录。'],
+    403: ['无管理权限','此账号当前没有分发站管理权限，请联系管理员。']
+  })[status] || ['认证服务暂不可用','暂时无法核实管理员身份，请稍后重试。公开下载不受影响。']
+  document.title = title + ' · DN7'
+  main.innerHTML = `<section class="identity-error"><small>DN7 Distribution · ${status}</small>
+    <h1>${title}</h1><p>${detail}</p><div class="actions"><a href="/">返回首页</a>
+    ${status === 403 ? '' : '<a href="/admin/oidc/login">重新登录</a>'}</div></section>`
+}
+function avatar(me) {
+  const name = me.nickname || me.username
+  const image = me.picture ? `<img src="${escapeHtml(me.picture)}" alt="" referrerpolicy="no-referrer">` : ''
+  return `<span class="avatar">${escapeHtml([...name][0]?.toUpperCase())}${image}</span>`
+}
+function renderIdentity(me) {
+  const accessChanged = identity && canDelegate(identity) !== canDelegate(me)
+  identity = me
+  const name = me.nickname || me.username
+  const label = 'DN7-ID ' + me.id
+  $('#profile').setAttribute('aria-label', `${name}，${label}，DN7 ID 账号中心`)
+  $('#profile').innerHTML = `${avatar(me)}
+    <span><bdi>${escapeHtml(name)}</bdi><small>${escapeHtml(label)}</small></span>`
+  $('#profile img')?.addEventListener('error', e => e.target.remove(), {once:true})
+  $('#debug-mode').hidden = !me.debug
+  const exit = me.debug ? '退出调试' : '全域退出'
+  $('#logout').setAttribute('aria-label', exit)
+  $('#logout').title = exit
+  if (accessChanged && $('#settings')) {
+    $('#access-card')?.remove()
+    if (canDelegate(me)) accessSettings()
+  }
+}
+function renderAccount() {
+  const me = identity
+  const links = me.debug
+    ? `<p class="debug-notice">${icon('shield')}本地调试仅限系统管理员。退出调试不会影响正式登录。</p>`
+    : `<div class="row list"><div><h3>个人资料</h3><p>在 DN7 ID 修改头像和昵称。</p></div>
+        ${button('idLink','修改资料','','profile')}</div>
+       <div class="row list"><div><h3>账号安全</h3><p>在 DN7 ID 管理登录方式和二次验证。</p></div>
+        ${button('idLink','安全设置','','security')}</div>`
+  $('#settings-body').innerHTML = `<section id="id-account">
+    <div class="row"><div class="id-profile">${avatar(me)}
+      <div><h2><bdi>${escapeHtml(me.nickname || me.username)}</bdi></h2>
+        <p>DN7-ID <bdi>${escapeHtml(me.id)}</bdi></p></div></div>
+      <span class="badge enabled">${me.is_system_admin ? '系统管理员' : '身份组授权'}</span></div>
+    ${links}</section>`
+  $('#id-account img')?.addEventListener('error', e => e.target.remove(), {once:true})
+}
+
 let catalog = {...catalogDefaults}
 function notify(text) {
   clearTimeout(timer)
@@ -78,18 +154,32 @@ function notify(text) {
   timer = setTimeout(() => { output.hidden = true }, 4200)
 }
 function error(e) {
+  if (blocked) return
   if (dialog.open) dialog.querySelector('[role=alert]').textContent = e.message
   else notify(e.message)
 }
-async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
+async function api(path, data, method = data === undefined ? 'GET' : 'POST', signal) {
+  if (blocked) throw Error('管理会话已暂停')
   const raw = data instanceof File
+  const headers = { 'X-DN7-Admin': '1', 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }
+  if (activity.take(path)) headers['X-DN7-Activity'] = '1'
   const response = await fetch('/admin/api' + path, {
-    method, headers: { 'X-DN7-Admin': '1', 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
+    method, headers, signal, redirect: 'error', referrerPolicy: 'strict-origin',
     body: raw ? data : JSON.stringify(data)
   })
+  if (blocked) throw Error('管理会话已暂停')
   if (!response.ok) {
-    if (response.status === 401 && path !== '/login') login()
-    if (response.status === 403 && path === '/account') throw Error('当前密码不正确')
+    if (response.status === 403 && path === '/settings/access') {
+      // A former system administrator may still have access through a group.
+      resume()
+      throw Object.assign(Error('当前账号无权修改后台访问权限。'), {status: 403})
+    }
+    if ([401,403,503].includes(response.status)) {
+      const e = Object.assign(Error('无法核实管理权限'), {status: response.status})
+      if (!signal) suspend(e.status)
+      throw e
+    }
+    if (response.status === 422 && path === '/settings/access') throw Error('身份组目录已变更，请点击“刷新身份组”后重新确认。')
     if (response.status===413 && path.endsWith('/storage')) throw Error('上限过低，无法在保留受保护版本和未完成批次的情况下满足此策略')
     if (response.status === 409 && method === 'DELETE' && path.startsWith('/projects/')) {
       throw Error('项目已变更，请刷新页面后重新确认。')
@@ -105,8 +195,7 @@ async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
         proxy_header:'请输入有效的请求头名称',proxy_network:'请填写 1–128 个有效的 IP 或 CIDR 网络地址，不能信任所有来源' }
       throw Error(errors[reason] || '请检查代理配置')
     }
-    const messages = { 401: path === '/login' ? '账号或密码不正确' : '请重新登录',
-      403: '操作受限，请检查站点地址与项目状态', 404: '记录不存在或项目已停用',
+    const messages = { 404: '记录不存在或项目已停用',
       409: '标识已占用、版本冲突或文件尚未传完', 413: '清单、文件或项目存储超限',
       422: '请检查输入格式、文件路径与内容', 429: '操作过于频繁，请稍后重试', 507: '存储空间不足' }
     throw Error(messages[response.status] || '请求失败 · HTTP ' + response.status)
@@ -148,35 +237,26 @@ function modal(title, html, label, fn, destructive = false) {
   dialog.showModal()
   return cancel
 }
-function login() {
+function clearConsole() {
   trends.disconnect()
   generation++
   document.title = '管理员登录 · DN7'
   $('output').hidden = true
   close()
   selected = projects = keys = current = null
-  lastProject = username = ''
+  lastProject = ''
+  $('#debug-mode').hidden = true
   catalog = {...catalogDefaults}
   document.body.classList.remove('signed-in')
   $('nav').hidden = $('#identity').hidden = true
   $('#profile').replaceChildren()
   $('#profile').removeAttribute('aria-label')
-  main.innerHTML = `<section class="login">
-    <div class="login-brand">
-      <strong><img src="/assets/dn7.svg" width="38" height="38" alt="">DN7 Distribution</strong>
-      <svg viewBox="0 0 480 200" aria-hidden="true"><use href="/assets/directory.svg#stack"/></svg>
-    </div>
-    <form method="post"><h1>管理员登录</h1>
-    ${field('username','账号','','required autocomplete="username" autocapitalize="none" spellcheck="false"')}
-    ${field('password','密码','','required type="password" autocomplete="current-password"')}
-    ${errorBox}<button class="primary" type="submit">登录 ${icon('next')}</button></form></section>`
-  form($('main form'), async data => enter(await api('/login', data)))
+  main.replaceChildren()
 }
 function enter(me) {
-  username = me.username
-  $('#profile').setAttribute('aria-label', username + '，修改账号与密码')
-  $('#profile').innerHTML = `<span class="avatar">${escapeHtml([...username][0].toUpperCase())}</span>
-    <span><bdi>${escapeHtml(username)}</bdi><small>管理员</small></span>`
+  if (me.mode !== 'dn7_id') return suspend(401)
+  renderIdentity(me)
+  if (!me.debug && !document.hidden) watcher.start(false)
   return restorePage()
 }
 
@@ -199,7 +279,7 @@ function restorePage() {
 }
 
 window.addEventListener('popstate', () => {
-  if (!username) return
+  if (!identity) return
   close()
   restorePage().catch(error)
 })
@@ -209,7 +289,7 @@ async function show(tab, slug, replace = false) {
   const project = slug && encodeURIComponent(slug)
   const requests = {
     overview: ['/overview'],
-    settings: slug === 'account' ? ['/settings'] : ['/settings','/settings/proxy'],
+    settings: slug === 'account' ? ['/me'] : ['/settings','/settings/proxy'],
     projects: project ? ['/projects','/releases?project='+project,'/projects/'+project+'/pointers'] : ['/projects'],
     keys: ['/projects','/keys']
   }
@@ -227,6 +307,7 @@ async function show(tab, slug, replace = false) {
     overview(data[0])
   } else if (tab === 'settings') {
     slug = slug === 'account' ? 'account' : undefined
+    if (slug) renderIdentity(data[0])
     settings(data[0], !!slug, data[1])
   } else {
     projects = data[0]
@@ -256,8 +337,7 @@ function overview(o) {
     ['network','独立下载 IP 数',o.unique_ips, '完整下载后按 IP 去重，间隔满 90 天再次下载会重新计数'],
     ['traffic','下载流量',size(o.traffic)]
   ]
-  const today = new Date().toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric',month:'long',day:'numeric',weekday:'short'})
-  main.innerHTML = heading(titles.overview, `<time class="today">${icon('calendar')}${today}</time>
+  main.innerHTML = heading(titles.overview, `${outside('/','打开下载站')}
     <button type="button" data-task="reloadOverview" aria-label="刷新概览" title="刷新概览">${icon('refresh')}</button>`) +
     `<section class="metrics" aria-label="站点统计">${metrics.map(([symbol,label,value,info]) =>
       `<div class="metric metric-${symbol}" title="${info ? info + ' · 自 ' + date(o.counting_since) + ' 起' : label}"><p>${icon(symbol)}${label}</p><b>${value.toLocaleString('zh-CN')}</b></div>`).join('')}</section>
@@ -271,18 +351,18 @@ function projectList() {
   main.innerHTML = heading(titles.projects,button('new','新建项目','primary')) + `<section class="catalog">
     <div class="section-head"><h2>全部项目 <span class="count" aria-live="polite"></span></h2>
       <div class="filters">
-        <label class="search">${icon('search')}<input type="search" placeholder="搜索描述或目录路径" aria-label="搜索项目"></label>
+        <label class="search">${icon('search')}<input type="search" placeholder="搜索目录路径或描述" aria-label="搜索项目"></label>
         ${dropdown('aria-label="项目状态" id="filter-state"',`
           <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option>`)}
         <div class="sort">${dropdown('aria-label="排序依据" id="order-by"',`
           <option value="name">描述</option><option value="updated">更新时间</option><option value="downloads">下载次数</option>`)}
           <button type="button" id="direction"></button></div>
       </div></div>
-    <div class="project-line captions"><span>描述与目录路径</span><span>版本数</span><span>下载次数</span>
-      <span>更新时间</span><span>状态</span><span>操作</span></div>
+    <div class="project-line captions"><span>项目目录 / 描述</span><span>状态</span><span>版本数</span><span>下载次数</span>
+      <span>更新时间</span><span>操作</span></div>
     <div class="results"></div>
     <div class="pagination">
-      <div>${dropdown('id="page-size" aria-label="每页项目数"', [5,10,20,50].map(n => `<option value="${n}">每页 ${n} 个</option>`).join(''))}
+      <div>${dropdown('id="page-size" aria-label="每页项目数"', pageSizes.map(n => `<option value="${n}">每页 ${n} 个</option>`).join(''))}
         <span aria-live="polite"></span></div>
       <div class="pages" role="group" aria-label="项目分页"></div>
     </div></section>`
@@ -295,37 +375,25 @@ function projectList() {
   filter.value = state.status
   order.value = state.order
   limit.value = state.pageSize
-  const collator = new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
   function render() {
-    const q = state.query.trim().toLowerCase()
-    const list = projects.filter(p => (state.status === 'all' || !!p.enabled === (state.status === 'enabled')) &&
-      (p.name+' /'+p.slug+'/').toLowerCase().includes(q))
-    list.sort((a,b) => {
-      const byName = collator.compare(a.name,b.name)
-      const diff = state.order === 'name' ? byName : state.order === 'updated' ?
-        a.last_update-b.last_update : a.downloads-b.downloads
-      return (state.desc ? -diff : diff) || byName || collator.compare(a.slug,b.slug)
-    })
-    const pages = Math.max(1, Math.ceil(list.length/state.pageSize))
-    state.page = Math.max(1, Math.min(state.page,pages))
-    const start = (state.page-1)*state.pageSize
-    const pageItems = list.slice(start,start+state.pageSize)
+    const { page, pages, start, total, items:pageItems } = catalogPage(projects, state)
+    state.page = page
     const desc = state.desc ? '降序' : '升序'
     direction.title = '当前按'+order.selectedOptions[0].textContent+desc+'，点击切换'
     direction.setAttribute('aria-label',state.desc ? '切换为升序' : '切换为降序')
     direction.innerHTML = icon(state.desc ? 'descending' : 'ascending')
-    $('.catalog .count').textContent = list.length
-    $('.catalog .captions').hidden = !list.length
+    $('.catalog .count').textContent = total
+    $('.catalog .captions').hidden = !total
     $('.results').innerHTML = pageItems.map(p => `<div class="project-line item">
-      <div class="project-name">${tile('projects')}<div>${button('open',p.name,'title',p.slug)} ${quotaBadge(p)}
-        <p><code>/${escapeHtml(p.slug)}/</code></p></div></div>
+      <div class="project-name">${tile('projects')}<div>${button('open',p.slug + '/','title',p.slug)} ${quotaBadge(p)}
+        <p><bdi>${escapeHtml(p.name)}</bdi></p></div></div>
+      ${badge(p.enabled ? 'enabled' : 'disabled')}
       <span class="versions">${p.versions}</span><span class="total-downloads">${p.downloads.toLocaleString('zh-CN')}</span>
       <time title="${date(p.last_update)}">${new Date(p.last_update*1000).toLocaleDateString('zh-CN')}</time>
-      ${badge(p.enabled ? 'enabled' : 'disabled')}
-      <div class="actions">${button('keyPage','管理 Key','',p.slug)}${button('open','查看项目','',p.slug)}</div>
+      <div class="actions">${button('keyPage','Key','link',p.slug)}${button('open','管理','link',p.slug)}</div>
     </div>`).join('') || empty(projects.length ? '没有匹配的项目' : '暂无项目，创建项目后即可上传文件。')
-    $('.pagination').hidden = !list.length
-    $('.pagination [aria-live]').textContent = `${start+1}–${start+pageItems.length} / ${list.length}`
+    $('.pagination').hidden = !total
+    $('.pagination [aria-live]').textContent = `${start+1}–${start+pageItems.length} / ${total}`
     const pageButton = (n,text,label) => `<button type="button" data-page="${n}" aria-label="${label}"
       ${n===state.page ? 'aria-current="page"' : ''} ${n<1 || n>pages ? 'disabled' : ''}>${text}</button>`
     const first = Math.max(1,Math.min(state.page-2,pages-4))
@@ -373,10 +441,9 @@ function pointerCards(p,info) {
 function projectPage(versions,pointers) {
   const p = selected
   if (!p) return projectList()
-  main.innerHTML = button('back','全部项目','link breadcrumb') +
-    heading(p.name, button('edit','编辑项目') + button('keyPage','管理 Key','',p.slug) +
-      (p.enabled ? button('upload','手动发布','primary') : '')) +
-    `<div class="project-meta">${badge(p.enabled ? 'enabled' : 'disabled')}
+  main.innerHTML = heading(p.slug, button('edit','编辑项目') + button('keyPage','管理 Key','',p.slug) +
+      (p.enabled ? button('upload','手动发布','primary') : ''),button('back','项目','link')) +
+    `<div class="project-meta"><bdi>${escapeHtml(p.name)}</bdi>${badge(p.enabled ? 'enabled' : 'disabled')}
       ${p.enabled ? outside('/'+p.slug+'/', '/'+p.slug+'/') : `<code>/${p.slug}/</code>`}</div>
     ${pointerCards(p,pointers)}
     <section class="row storage"><div><h2>项目存储 ${quotaBadge(p)}</h2><p>${size(p.used_bytes)} / ${p.limit_bytes?size(p.limit_bytes):'不限'} · ${p.policy==='auto'?'自动删除旧版本':'超限拒绝'}</p></div>
@@ -549,9 +616,9 @@ function keyPage() {
   main.insertAdjacentHTML('beforeend', `<div class="key-layout">
     <section class="picker" aria-labelledby="pick-title">
       <div class="picker-title"><h2 id="pick-title">选择项目</h2><span class="count">${projects.length}</span></div>
-      <label class="search">${icon('search')}<input type="search" placeholder="搜索描述或目录路径" aria-label="搜索项目"></label>
+      <label class="search">${icon('search')}<input type="search" placeholder="搜索目录路径或描述" aria-label="搜索项目"></label>
       <div id="project-list">${projects.map(x => `<button data-task="selectProject" data-id="${x.slug}"
-        aria-pressed="${x === selected}">${icon('projects')}<span>${scope(x)}${x.enabled ? '' : '<small>已停用</small>'}</span>
+        aria-pressed="${x === selected}">${icon('projects')}<span><code>${escapeHtml(x.slug)}/</code><bdi>${escapeHtml(x.name)}</bdi>${x.enabled ? '' : '<small>已停用</small>'}</span>
         ${icon('check')}</button>`).join('')}
       <p hidden id="no-project">没有匹配的项目</p></div>
       ${button('new','新建项目','create-project')}
@@ -651,60 +718,13 @@ function issue(old) {
       await show('keys',project)
     })
 }
-function accountForm() {
-  const secret = (name, title) => `<div class="password-field">
-    <label for="account-${name}">${title}</label>
-    <div><input id="account-${name}" name="${name}" type="password"
-      ${name === 'current' ? 'required autocomplete="current-password"' : 'autocomplete="new-password"'}>
-      <button type="button" aria-label="显示${title}" aria-controls="account-${name}">${icon('eye')}</button></div>
-  </div>`
-  main.insertAdjacentHTML('beforeend', `<form id="account" method="post"><section>
-    <div class="account-row">
-      <div><h2>${icon('user')} 管理员账号</h2><p>用于登录管理后台，不能含空格。</p></div>
-      ${field('username','登录账号',username,'required autocomplete=username autocapitalize=none spellcheck=false')}
-    </div>
-    <div class="account-row">
-      <div><h2>${icon('keys')} 更改密码 <span class="count">选填</span></h2>
-        <p>留空则保留原密码。<br>新密码长度为 12–256 字节。</p></div>
-      <div class="grid">${secret('password','新密码')}${secret('confirm','确认新密码')}</div>
-    </div>
-    <div class="account-row">
-      <div><h2>${icon('shield')} 验证身份</h2><p>保存前请先验证当前密码。</p></div>
-      ${secret('current','当前密码')}
-    </div>
-    ${errorBox}
-    <div class="save"><p>保存后，所有设备都需要重新登录。</p><button type="submit" class="primary">保存并重新登录</button></div>
-  </section></form>`)
-  for (const toggle of document.querySelectorAll('#account .password-field button')) {
-    const input = document.getElementById(toggle.getAttribute('aria-controls'))
-    toggle.onclick = () => {
-      const reveal = input.type === 'password'
-      input.type = reveal ? 'text' : 'password'
-      toggle.setAttribute('aria-label', (reveal ? '隐藏' : '显示') + input.labels[0].textContent)
-      toggle.innerHTML = icon(reveal ? 'eyeOff' : 'eye')
-    }
-  }
-  form($('#account'),async ({ username: name, current, password, confirm }) => {
-    if (name.length === 0 || [...name].length > 64 || /\s/u.test(name))
-      throw Error('账号长度为 1–64 个字符，不能含空格')
-    if (password !== confirm) throw Error('两次输入的新密码不一致')
-    if (!password && name === username) throw Error('请先修改账号或填写新密码')
-    const bytes = new TextEncoder().encode(password).length
-    if (password && (bytes < 12 || bytes > 256)) throw Error('新密码长度应为 12–256 字节')
-    await api('/account',{ username:name, current, password:password || undefined },'PUT')
-    history.replaceState(null,'')
-    login()
-    $('.login [name=username]').value = name
-    notify('账号信息已更新，请重新登录')
-  })
-}
-
 function settings(s, account, proxy) {
-  main.innerHTML = heading(titles.settings) + `<div class="tabs">
-    <button data-task="site" aria-pressed="${!account}">${icon('settings')}站点设置</button>
-    <button data-task="account" aria-pressed="${account}">${icon('user')}账号与密码</button>
-  </div>`
-  if (account) return accountForm()
+  main.innerHTML = heading(titles.settings) + `<div class="settings-layout">
+    <div class="tabs" role="group" aria-label="设置分类">
+      <button data-task="site" aria-pressed="${!account}">${icon('settings')}站点设置</button>
+      <button data-task="account" aria-pressed="${account}">${icon('user')}账号中心</button>
+    </div><div id="settings-body"></div></div>`
+  if (account) return renderAccount()
   const labels = {site:'下载站', proxy:'可信代理', limits:'下载限制', api_limits:'公开 API 限流'}
   const card = (id,symbol,body) => `<details id="${id}-card" ${id === 'site' ? 'open' : ''}>
     <summary>${icon(symbol)}<span>${labels[id]}</span><span class="card-status"></span>${icon('down')}</summary>
@@ -747,7 +767,7 @@ function settings(s, account, proxy) {
         <label class="custom-header">自定义请求头<input name="custom" maxlength="80" placeholder="例如 X-Client-IP"></label>
         <small class="proxy-help"></small></div>
     </div></fieldset>`
-  main.insertAdjacentHTML('beforeend', `<div id="settings">
+  $('#settings-body').insertAdjacentHTML('beforeend', `<div id="settings">
     ${card('site','external',siteFields)}
     ${card('proxy','network',proxyFields)}
     ${card('limits','download',limitFields)}
@@ -777,7 +797,95 @@ function settings(s, account, proxy) {
     })
   }
   proxyForm(proxy)
+  if (canDelegate(identity)) accessSettings()
 }
+
+// Only production system administrators can request the group directory.
+function accessSettings() {
+  $('#settings').insertAdjacentHTML('beforeend', `<details id="access-card">
+    <summary>${icon('shield')}<span>后台访问权限</span><span class="card-status">仅系统管理员可修改</span>${icon('down')}</summary>
+    <div class="directory-state" role="status">正在从 DN7 ID 读取身份组…</div>
+  </details>`)
+  const card = $('#access-card')
+  const edits = new Map()
+  let pending = false
+  async function loadGroups() {
+    if (pending || !card.open || card.querySelector('form')) return
+    pending = true
+    const state = card.querySelector('.directory-state')
+    state.hidden = false
+    state.textContent = '正在从 DN7 ID 读取身份组…'
+    try {
+      const {items,groups,stale} = groupSelection(await api('/settings/access'), edits)
+      if (!card.isConnected) return
+      const options = items.map(({id,name,selected}) =>
+        `<label class="group-option"><input type="checkbox" value="${escapeHtml(id)}" ${selected?'checked':''}>
+         <bdi>${escapeHtml(name)}</bdi></label>`).join('')
+      state.hidden = true
+      card.insertAdjacentHTML('beforeend', `<form method="post">
+        <p>系统管理员始终可以进入，只有他们能修改此设置。其他用户（包括 DN7-ID 管理员）须属于至少一个已选组。留空时仅系统管理员可进入。</p>
+        ${stale ? `<p class="warning">有 ${stale} 个已授权组不在当前目录中，保存后将移除。</p>` : ''}
+        <fieldset class="group-picker" aria-labelledby="group-label">
+          <div class="row"><h3 id="group-label">允许访问的身份组</h3>
+            <button type="button" class="refresh-groups">${icon('refresh')}刷新身份组</button></div>
+          <label class="search">${icon('search')}<input type="search" aria-label="搜索身份组" placeholder="搜索身份组名称"></label>
+          <div class="group-options">${options}<p class="empty" hidden>没有匹配的身份组</p></div>
+        </fieldset>
+        ${errorBox}<div class="save"><span role="status"></span>
+          <button type="submit" class="primary">${icon('check')}保存访问权限</button></div>
+      </form>`)
+      const node = card.querySelector('form')
+      const boxes = [...node.querySelectorAll('input[type=checkbox]')]
+      const selectedIds = () => boxes.filter(el => el.checked).map(el => el.value)
+      const count = n => n ? `系统管理员和 ${n} 个身份组` : '仅系统管理员'
+      const summary = card.querySelector('.card-status')
+      summary.textContent = count(groups.length)
+      const update = () => { node.querySelector('[role=status]').textContent = count(selectedIds().length) }
+      let baseline = new Set(groups)
+      node.querySelector('.group-options').onchange = ({target}) => {
+        if (target.checked === baseline.has(target.value)) edits.delete(target.value)
+        else edits.set(target.value, target.checked)
+        update()
+      }
+      node.querySelector('.refresh-groups').onclick = () => {
+        node.remove()
+        loadGroups()
+      }
+      update()
+      const search = node.querySelector('input[type=search]')
+      search.oninput = () => {
+        const q = search.value.trim().toLocaleLowerCase()
+        for (const box of boxes) box.parentElement.hidden = !box.parentElement.textContent.toLocaleLowerCase().includes(q)
+        node.querySelector('.empty').hidden = boxes.some(box => !box.parentElement.hidden)
+      }
+      search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault() }
+      search.oninput()
+      form(node, async () => {
+        const groups = selectedIds()
+        const picker = node.querySelector('fieldset')
+        picker.disabled = true
+        try {
+          const saved = await api('/settings/access', {groups}, 'PUT')
+          if (!node.isConnected) return
+          edits.clear()
+          baseline = new Set(saved.groups)
+          summary.textContent = count(saved.groups.length)
+          node.querySelector('.warning')?.remove()
+          notify('后台访问权限已保存')
+        } finally { picker.disabled = false }
+      })
+    } catch (err) {
+      if (blocked || !state.isConnected) return
+      state.textContent = err.message
+      const retry = document.createElement('button')
+      retry.textContent = '重试'
+      retry.onclick = loadGroups
+      state.append(retry)
+    } finally { pending = false }
+  }
+  card.ontoggle = loadGroups
+}
+
 
 function proxyForm(proxy) {
   const card = $('#proxy-card')
@@ -904,6 +1012,11 @@ async function action(task,id) {
     case 'open': case 'back': return show('projects', id)
     case 'site': return show('settings')
     case 'account': return show('settings','account')
+    case 'idLink': {
+      const {url} = await api('/account-link', {section:id})
+      location.assign(url)
+      return
+    }
     case 'selectProject': return selectProject(id)
     case 'keyPage': return show('keys',id)
     case 'issue': return issue()
@@ -980,9 +1093,14 @@ document.addEventListener('click', e => {
 })
 $('#logout').onclick = async () => {
   try {
-    await api('/logout',{})
+    const result = await api('/logout',{})
+    watcher.stop()
+    clearConsole()
     history.replaceState(null,'')
-    login()
+    location.assign(result.url)
   } catch (e) { error(e) }
 }
-api('/me').then(enter).catch(e => { if (!$('.login')) error(e) })
+api('/me').then(enter).catch(e => {
+  if (!identity) suspend(e.status || 503)
+  else error(e)
+})

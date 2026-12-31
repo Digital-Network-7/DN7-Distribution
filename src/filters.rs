@@ -64,6 +64,9 @@ pub(crate) struct Artifact {
     platform: Platform,
 }
 impl Artifact {
+    pub fn platform(&self) -> (Option<&str>, Option<&str>) {
+        (self.platform.os.as_deref(), self.platform.arch.as_deref())
+    }
     pub fn new(
         base: &str,
         path: &str,

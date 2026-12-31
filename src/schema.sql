@@ -2,12 +2,6 @@
 PRAGMA application_id=0x444E3744;
 PRAGMA user_version=1;
 
-CREATE TABLE admin (
-    id INTEGER PRIMARY KEY CHECK(id=1),
-    password TEXT NOT NULL,
-    username TEXT NOT NULL DEFAULT 'admin'
-);
-CREATE TABLE sessions(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE site (
     id INTEGER PRIMARY KEY CHECK(id=1),
     settings TEXT NOT NULL,

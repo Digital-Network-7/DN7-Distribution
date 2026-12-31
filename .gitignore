@@ -5,6 +5,7 @@ Thumbs.db
 *.swp
 *.log
 /target/
+/tmp/
 /dist/
 node_modules/
 

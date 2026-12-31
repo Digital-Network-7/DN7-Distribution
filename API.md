@@ -15,6 +15,52 @@
 
 客户端下载更新使用公开的[平台解析接口](#按平台解析版本)，无需项目 Key。文件平台修改使用管理员会话。
 
+## 管理后台认证
+
+管理员会话只用于 `/admin`，项目 Key 只用于 `/api/v1/` 的自动化操作。管理接口继续要求 `X-DN7-Admin: 1`，浏览器携带的 Origin 必须与配置匹配。后台和发布 API 即使共用发布处理器，也不会互相接受凭据。管理员手动发布仍须在请求体指定项目。
+
+管理后台统一使用 DN7 ID。旧本地登录、改密、修改账号接口已移除。未配置身份服务时，管理页面返回 503。生产和调试环境均使用服务端会话与仅限本站的安全 Cookie。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /admin`、`GET /admin/` | 有会话时实时核验后返回后台。正式站无会话时仅返回 200 登录页。调试环境及不适用 SDK 的域名以 303 跳转登录 |
+| `GET /admin/oidc/login` | 显式重新发起授权码登录，使用 PKCE S256，只申请 `openid` |
+| `GET /admin/oidc/callback` | 验证签发方、浏览器绑定和一次性 state，服务端换码验签，成功后 303 返回 `/admin/` |
+| `GET /admin/api/me` | 返回 `mode`（`dn7_id`）、`debug`、`is_system_admin`（布尔值）、`id`、`username`、`nickname`、`picture`。数字 ID 为十进制字符串，头像可为空。通过身份组授权的用户可收到 200 和 `is_system_admin=false` |
+| `POST /admin/api/logout` | 提交 `{}`。正式环境打开响应中的 `url` 确认全域退出。调试环境撤销当前调试令牌并返回 `{"url":"/"}` |
+
+以下接口仅在正式环境提供，调试环境访问返回 404。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /admin/oidc/browser/start` | 仅限已登记的同源正式站访客。提交 `{"action":"login","screen_hint":"login","silent":true,"dn7_watch":false}`。响应仅有 `action`、`origin`、`request`、`frame`，有效期 5 分钟 |
+| `POST /admin/oidc/browser/complete` | 提交 `{"request":"…","receipt":"…"}`。回执由 DN7 ID 签发，有效期 60 秒。完成换码、验签和实时鉴权后设置本站会话 Cookie，返回 204 |
+| `GET /admin/api/settings/access` | 仅系统管理员。读取 DN7 ID 身份组目录和已授权组，返回 `{"items":[{"id":"<UUID>","name":"发布组"}],"groups":["<UUID>"]}` |
+| `PUT /admin/api/settings/access` | 仅系统管理员。提交 `{"groups":["<UUID>"]}` 覆盖名单，返回保存的 `groups`。重复、失效或未知组返回 422。`{"groups":[]}` 恢复仅系统管理员访问 |
+| `POST /admin/api/account-link` | 提交 `{"section":"profile"}` 或 `{"section":"security"}`，顶层打开响应中的 `url`。返回后台后校验 state 并重新读取资料 |
+| `GET /admin/api/changes` | 等待账号、设备或授权名单的变动，最长 25 秒。收到 `{"changed":true}` 后重新查询 `/me` |
+| `GET /admin/oidc/logout/callback` | 校验独立退出 state，结束对应设备的会话并 303 返回公开首页 |
+| `POST /admin/oidc/backchannel` | 接收表单 `logout_token`，验证 RS256 和退出声明，按 jti 去重，处理成功或重复均返回 200 |
+| `POST /admin/oidc/events` | 接收 DN7 ID 原始 JSON，校验通知时间和 HMAC，按事件 ID 持久去重，成功返回 204 |
+
+协议回调和通知仅按各自协议验证。登录、账号中心和退出地址不接受任意返回 URL。登录、退出、账号中心的临时状态分别有效 10 分钟、5 分钟、30 分钟。通知签名校验输入为 `X-DN7-Time` 的十进制秒字符串、英文句点和未经改写的正文。允许 300 秒时差。签名头 `X-DN7-Signature` 使用 HMAC-SHA256 十六进制。
+
+管理请求只在真实操作时携带 `X-DN7-Activity: 1`，后台轮询、焦点恢复和自动重试均省略。服务端逐次调用 `POST /oauth/introspect`，核对令牌、签发方、客户端、用户、会话、有效期及应用准入。未登录或失效返回 401，失去权限返回 403，无法核验返回 503。管理 API 不发起自动跳转。操作记录的 `actor` 使用 `dn7_id:<数字ID>`，历史本地管理员和项目 Key 的记录保持原值。
+
+两个 `browser` 入口接收 `application/json`，要求精确匹配的 Origin 和本站访客 Cookie。匿名管理入口仅在 `dn7.cn` 及合规子域启用 SDK。`start` 由服务端调用 `/api/v1/app/browser`，浏览器向 ID 静默查询，需要交互时沿用同一请求打开登录弹窗。`complete` 由服务端调用 `/api/v1/app/browser/result`，复核用途、签发方和 state。参数无效返回 400，过期或已使用返回 401，无权限返回 403，本站会话已变化返回 409，身份服务不可用返回 503。取消、拒绝或提交回执后失败时不会自动重新发起授权。公开页面不请求身份服务。
+
+Dist 使用 DN7 ID v0.1.9 内部应用接口。`active=false` 时停止使用该令牌，若没有并发续期取得的新令牌则结束本站会话并返回 401。`active=true` 时必须取得布尔值 `is_system_admin` 和 `groups` 数组。缺少任一字段或无法解析时返回 503。只使用本次内省结果授权，不从用户资料、ID 令牌或先前会话推断权限。
+
+| 实时身份 | 正式后台 | 查看和修改准入名单 | 调试后台 |
+| --- | --- | --- | --- |
+| `is_system_admin=true` | 允许 | 允许 | 允许 |
+| `is_system_admin=false` 且任一 `groups[].id` 命中已选 UUID | 允许 | 403 | 403 |
+| 其余有效用户 | 403 | 403 | 403 |
+
+多位系统管理员可以同时管理准入。「DN7-ID 管理员」组与自定义组遵循相同的授权规则。正式站通过服务端调用 `GET /api/v1/app/groups`。选择框保留返回顺序，先列两个内置组，再列自定义组。组名和位置仅用于展示，删除后同名重建的组需要重新勾选。
+
+系统管理员资格或有效身份组变化会触发 `groups.changed`。收到通知后重新查询 `/admin/api/me`。若读写准入名单时返回 403，后台重新核验当前身份，保留仍有效的业务权限，不自动重试写入。
+
 ## 创建清单
 
 ```json
@@ -192,7 +238,7 @@ dn7-distribution verify --public-key keys.json mirror xxx latest --platform linu
 
 - 单段有效字节范围返回 206。多段范围、未知单位、格式错误以及空文件的 `bytes=0-` 均按完整文件返回 200。有效单段请求的起点达到或超过文件长度时返回 416，响应带 `Content-Range: bytes */<长度>`。
 - 发送文件时，若 HTTP 层连续 60 秒未读取下一块数据，服务会断开底层连接并释放下载名额。此规则也适用于直连 HTTPS。服务端的限速等待不计入空闲时间。
-- 登录限速、下载并发和带宽限额按 IPv4 单地址、IPv6 /64 网段计算。登录记录最多保留 4096 个来源。独立下载 IP 仍按实际客户端地址统计。
+- 下载并发和带宽限额按 IPv4 单地址、IPv6 /64 网段计算。独立下载 IP 仍按实际客户端地址统计。
 - 分段记录按实际 IP 和文件归组。每个限额来源最多保留 64 组，全站最多 4096 组。达到上限时，优先在超限来源内淘汰最久未使用的记录，否则在全站淘汰。
 
 

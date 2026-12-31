@@ -11,34 +11,32 @@
 <body>
 <header>
   <nav aria-label="Downloads">
-    <a class="brand" href="/"><img src="{{logo}}" alt="" width="32" height="32"><bdi>{{title}}</bdi><span data-i18n="downloads">Downloads</span></a>
-    <svg class="art" aria-hidden="true" viewBox="0 0 480 200"><use href="/assets/directory.svg#stack"/></svg>
+    <a class="brand" href="/" dir="ltr"><img src="{{logo}}" alt="" width="32" height="32"><bdi>{{title}}</bdi>{{product}}</a>
+    <a class="github" href="{{github}}">GitHub<svg aria-hidden="true"><use href="/assets/directory.svg#external"/></svg></a>
   </nav>
 </header>
-<main id="downloads">
-  <div class="toolbar">
-  <div class="path">
-    <h1 dir="ltr"><a href="/" aria-current="page"><svg aria-hidden="true" class="home"><use href="/assets/directory.svg#home"/></svg><span id="host">{{title}}</span></a> <span>/</span>{{crumbs}}</h1>
-    <span data-i18n="{{countKey}}" data-count="{{count}}">Items · {{count}}</span>
-  </div>
-  <div class="tools" hidden>
-    <div class="find"><svg aria-hidden="true"><use href="/assets/directory.svg#search"/></svg>
-      <input type="search" placeholder="Search" aria-label="Search" autocomplete="off">
-      <kbd aria-hidden="true">/</kbd>
+<main id="downloads" class="{{kind}}">
+  <div class="band"><div class="toolbar">
+    <h1 dir="ltr"><a href="/"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6l6 6-6 6m9 0h7"/></svg><span id="host">{{title}}</span></a><span>/</span>{{crumbs}}</h1>
+    <div class="tools" hidden>
+      <label class="find"><svg aria-hidden="true"><use href="/assets/directory.svg#search"/></svg>
+        <input type="search" placeholder="Search" aria-label="Search" autocomplete="off"><kbd aria-hidden="true">/</kbd>
+      </label>
+      <div class="sort">
+        <button type="button" aria-label="Reverse order"><svg aria-hidden="true"><use href="/assets/directory.svg#sort"/></svg></button>
+        <select aria-label="Sort"><option value="name" data-i18n="name">Name</option><option value="time" data-i18n="time">Updated</option><option value="size" data-i18n="size">Size</option></select>
+      </div>
     </div>
-    <select aria-label="Sort"><option value="name" data-i18n="name">Name</option><option value="time" data-i18n="time">Updated</option><option value="size" data-i18n="size">Size</option></select>
-    <button type="button" aria-label="Reverse order"><svg aria-hidden="true"><use href="/assets/directory.svg#sort"/></svg></button>
-  </div>
-  </div>
-  <div class="list folders">
-    <div class="row labels" aria-hidden="true"><span data-i18n="name">Name</span><span data-i18n="{{metaKey}}">Contents</span><span data-i18n="time">Updated</span></div>
+  </div></div>
+  <div class="list">
+    <div class="labels" aria-hidden="true"><span data-i18n="name">Name</span>{{columns}}</div>
     {{listing}}
     <p id="none" hidden data-i18n="noMatch">No matches</p>
   </div>
 </main>
 <footer>
-  <span>{{footer}}</span>
-  <a href="{{github}}">GitHub<svg aria-hidden="true"><use href="/assets/directory.svg#external"/></svg></a>
+  <span class="sign"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16"/></svg><bdi>{{footer}}</bdi></span>
+  <span data-i18n="{{countKey}}" data-count="{{count}}">Items · {{count}}</span>
 </footer>
 </body>
 </html>
