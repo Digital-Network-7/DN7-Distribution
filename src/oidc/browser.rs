@@ -35,8 +35,7 @@ pub(super) fn page(h: &HeaderMap) -> Result<Response> {
     Ok(r)
 }
 
-fn guest(s: &Site, h: &HeaderMap) -> Result<String> {
-    let p = provider(s)?;
+pub(super) fn check_origin(p: &Provider, h: &HeaderMap) -> Result<()> {
     let mut origins = h.get_all(header::ORIGIN).iter();
     if !supported(p)
         || origins.next().and_then(|v| v.to_str().ok()) != Some(p.remote.origin.as_str())
@@ -44,6 +43,11 @@ fn guest(s: &Site, h: &HeaderMap) -> Result<String> {
     {
         return Err(DENIED);
     }
+    Ok(())
+}
+
+fn guest(s: &Site, h: &HeaderMap) -> Result<String> {
+    check_origin(provider(s)?, h)?;
     if cookie_id(h, SESSION)?.is_some() {
         return Err(CONFLICT);
     }
@@ -67,11 +71,36 @@ pub(super) struct Start {
     dn7_watch: bool,
 }
 #[derive(Serialize, Deserialize)]
-struct Ticket {
+pub(super) struct Ticket {
     origin: String,
     action: String,
-    request: String,
+    pub request: String,
     frame: String,
+}
+
+pub(super) async fn issue(
+    remote: &Remote,
+    action: &'static str,
+    fields: &[(&str, &str)],
+) -> Result<Ticket> {
+    let ticket: Ticket = provider::json_body(
+        remote
+            .basic(Method::POST, "/api/v1/app/browser")
+            .form(fields),
+    )
+    .await?;
+    if ticket.action != action
+        || ticket.origin != remote.origin
+        || !opaque(&ticket.request)
+        || ticket.frame
+            != format!(
+                "{}/embed/{action}?request={}",
+                remote.issuer, ticket.request
+            )
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(ticket)
 }
 
 pub(super) async fn start(
@@ -92,19 +121,7 @@ pub(super) async fn start(
     let mut fields = login.fields(&callback, &challenge);
     fields.extend([("action", "login"), ("screen_hint", "login")]);
     // Both attempts use one ticket. The SDK chooses whether to try silent first.
-    let ticket: Ticket = provider::json_body(
-        remote
-            .basic(Method::POST, "/api/v1/app/browser")
-            .form(&fields),
-    )
-    .await?;
-    if ticket.action != "login"
-        || ticket.origin != remote.origin
-        || !opaque(&ticket.request)
-        || ticket.frame != format!("{}/embed/login?request={}", remote.issuer, ticket.request)
-    {
-        return Err(UNAVAILABLE);
-    }
+    let ticket = issue(remote, "login", &fields).await?;
     let key = format!("browser:{}", ticket.request);
     let payload = p.vault.seal(&key, &login)?;
     save_flow(
@@ -128,6 +145,29 @@ pub(super) struct Receipt {
     receipt: String,
 }
 
+impl Receipt {
+    pub fn request(&self) -> Result<&str> {
+        if !opaque(&self.request) || !opaque(&self.receipt) {
+            return Err(MALFORMED);
+        }
+        Ok(&self.request)
+    }
+
+    pub async fn redeem<T: serde::de::DeserializeOwned>(&self, remote: &Remote) -> Result<T> {
+        let response = provider::send(
+            remote
+                .basic(Method::POST, "/api/v1/app/browser/result")
+                .form(&[("request", &self.request), ("receipt", &self.receipt)]),
+        )
+        .await?;
+        // Expired or spent receipts are distinct from an outage or a bad client credential.
+        if response.status() == StatusCode::BAD_REQUEST {
+            return Err(AUTH);
+        }
+        provider::response_body(response).await
+    }
+}
+
 #[derive(Deserialize)]
 struct ResultCode {
     action: String,
@@ -143,11 +183,8 @@ pub(super) async fn complete(
 ) -> Result<Response> {
     let browser = guest(&s, &h)?;
     let Json(data) = input.map_err(|_| MALFORMED)?;
-    if !opaque(&data.request) || !opaque(&data.receipt) {
-        return Err(MALFORMED);
-    }
     let p = provider(&s)?;
-    let key = format!("browser:{}", data.request);
+    let key = format!("browser:{}", data.request()?);
     let digest = sha(&key);
     // Claim before external I/O. Failures never replay a one-use receipt.
     let payload = s.db(|db| {
@@ -162,18 +199,7 @@ pub(super) async fn complete(
         .ok_or(AUTH)
     })?;
     let flow: LoginFlow = p.vault.open(&key, payload)?;
-    let response = provider::send(
-        p.remote
-            .basic(Method::POST, "/api/v1/app/browser/result")
-            .form(&[("request", &data.request), ("receipt", &data.receipt)]),
-    )
-    .await?;
-    // An expired or already redeemed receipt is an invalid ticket at DN7 ID.
-    // Keep application credential errors and outages separate.
-    if response.status() == StatusCode::BAD_REQUEST {
-        return Err(AUTH);
-    }
-    let result: ResultCode = provider::response_body(response).await?;
+    let result: ResultCode = data.redeem(&p.remote).await?;
     if result.action != "login" || result.state != flow.state || result.iss != p.remote.issuer {
         return Err(AUTH);
     }

@@ -415,7 +415,59 @@ fn embedded_empty_site_and_health_work_from_an_empty_directory() {
     let (head, home) = get(addr, "/");
     assert!(head.starts_with("http/1.1 200 ") && head.contains("text/html"));
     assert!(home.contains("No projects"));
-    assert!(home.contains("https://github.com/Digital-Network-7/DN7-Distribution"));
+    assert!(home.contains("href=\"/docs\"") && !home.contains("github.com"));
+    let (head, guide) = get(addr, "/docs");
+    for page in [&home, &guide] {
+        let header = page
+            .split_once("<header>")
+            .unwrap()
+            .1
+            .split_once("</header>")
+            .unwrap()
+            .0;
+        assert!(header.contains(r#"<bdi>DN7</bdi><span>/</span><b>Distribution</b>"#));
+        assert!(header.contains("translate=\"no\""));
+        assert!(header.contains("/assets/dn7.svg?v="));
+        assert!(!header.contains("data-i18n") && !header.contains("GitHub"));
+    }
+    assert!(head.starts_with("http/1.1 200 ") && head.contains("text/html"));
+    assert!(head.contains("cache-control: no-store") && !head.contains("set-cookie"));
+    for path in ["/assets/docs.js", "/assets/docs.css"] {
+        assert!(guide.contains(&format!("{path}?v=")));
+        let (head, body) = get(addr, path);
+        assert!(head.starts_with("http/1.1 200 ") && !body.is_empty());
+    }
+    for path in [
+        "/{project}/latest.json",
+        "/{project}/preview.json",
+        "/{project}/{version}/manifest.json",
+        "/.well-known/dn7-distribution.json",
+        "/healthz",
+        "/api/v1/versions/{version}/channel",
+        "/api/v1/releases",
+        "/api/v1/releases/{id}",
+        "/api/v1/releases/{id}/publish",
+        "/api/v1/releases/{id}/files/{file}",
+        "/api/v1/releases/{id}/discard",
+    ] {
+        assert!(guide.contains(path), "{path}");
+    }
+    // Navigation and search both use the public HTML, including localized labels.
+    for private in [
+        "/admin",
+        "#admin",
+        "#identity",
+        "X-DN7-Admin",
+        "DN7 ID",
+        "后台管理",
+        "管理后台",
+    ] {
+        assert!(
+            !guide.contains(private),
+            "private console reference in /docs: {private}"
+        );
+    }
+    assert!(guide.contains("DN7_DISTRIBUTION_KEY") && guide.contains("installed_sha256"));
     for (path, mime) in [
         ("/assets/download.css", "text/css"),
         ("/assets/download-i18n.js", "javascript"),

@@ -1,5 +1,7 @@
 # 发布 API v1
 
+站点的 `GET /docs` 提供中英文接口文档，包括列表、请求示例、GitHub Actions 接入和匿名版本查询工具。页面不要求登录，查询仅向当前站点发送公开的 GET 请求。目录名为 `docs` 的项目仍使用 `/docs/`。
+
 调用地址为站点 HTTPS 根地址加 `/api/v1`。下表中的发布请求携带 `Authorization: Bearer <项目 Key>`，JSON 使用 `Content-Type: application/json`。调用方只能指定逻辑文件路径。服务端根据 Key 选择项目，自动化请求省略 `project`。项目停用、Key 过期、禁用或撤销后，后续请求失效。
 
 | 请求 | 权限 | 成功结果 |
@@ -27,7 +29,7 @@
 | `GET /admin/oidc/login` | 显式重新发起授权码登录，使用 PKCE S256，只申请 `openid` |
 | `GET /admin/oidc/callback` | 验证签发方、浏览器绑定和一次性 state，服务端换码验签，成功后 303 返回 `/admin/` |
 | `GET /admin/api/me` | 返回 `mode`（`dn7_id`）、`debug`、`is_system_admin`（布尔值）、`id`、`username`、`nickname`、`picture`。数字 ID 为十进制字符串，头像可为空。通过身份组授权的用户可收到 200 和 `is_system_admin=false` |
-| `POST /admin/api/logout` | 提交 `{}`。正式环境打开响应中的 `url` 确认全域退出。调试环境撤销当前调试令牌并返回 `{"url":"/"}` |
+| `POST /admin/api/logout` | 提交 `{}`。正式后台优先加 `?mode=embed`，适用站点返回 `action=logout`、`origin`、`request` 和 `frame`。不支持内嵌或未指定模式时返回整页确认的 `url`。调试环境只撤销调试令牌并返回 `{"url":"/"}` |
 
 以下接口仅在正式环境提供，调试环境访问返回 404。
 
@@ -40,6 +42,7 @@
 | `POST /admin/api/account-link` | 提交 `{"section":"profile"}` 或 `{"section":"security"}`，顶层打开响应中的 `url`。返回后台后校验 state 并重新读取资料 |
 | `GET /admin/api/changes` | 等待账号、设备或授权名单的变动，最长 25 秒。收到 `{"changed":true}` 后重新查询 `/me` |
 | `GET /admin/oidc/logout/callback` | 校验独立退出 state，结束对应设备的会话并 303 返回公开首页 |
+| `POST /admin/oidc/logout/complete` | 同源提交 `{"request":"…","receipt":"…"}` 和发起退出的本站 Cookie。按一次性票据核验 `action=logout` 与 `ended=true`，清理对应设备会话，返回 204 |
 | `POST /admin/oidc/backchannel` | 接收表单 `logout_token`，验证 RS256 和退出声明，按 jti 去重，处理成功或重复均返回 200 |
 | `POST /admin/oidc/events` | 接收 DN7 ID 原始 JSON，校验通知时间和 HMAC，按事件 ID 持久去重，成功返回 204 |
 
@@ -60,6 +63,8 @@ Dist 使用 DN7 ID v0.1.9 内部应用接口。`active=false` 时停止使用该
 多位系统管理员可以同时管理准入。「DN7-ID 管理员」组与自定义组遵循相同的授权规则。正式站通过服务端调用 `GET /api/v1/app/groups`。选择框保留返回顺序，先列两个内置组，再列自定义组。组名和位置仅用于展示，删除后同名重建的组需要重新勾选。
 
 系统管理员资格或有效身份组变化会触发 `groups.changed`。收到通知后重新查询 `/admin/api/me`。若读写准入名单时返回 403，后台重新核验当前身份，保留仍有效的业务权限，不自动重试写入。
+
+内嵌退出由管理员会话发起，经过实时鉴权。浏览器只在 DN7 ID 退出框中确认，取消时保留当前会话。后端将票据和发起设备绑定 5 分钟。退出回执有效 60 秒，独立于登录票据和整页退出回调。后端退出通知可先于回执到达，此时仍可核销原设备的退出回执。成功后浏览器返回公开首页。
 
 ## 创建清单
 

@@ -15,7 +15,8 @@
 | `src/versions.rs`、`quota.rs`、`signing.rs` | 版本分类、指针、配额、逐文件签名和旧清单迁移校验 |
 | `src/ops.rs` | 在线清理过期批次和残留文件 |
 | `build.rs`、`src/assets.rs` | 构建时生成资源哈希和 gzip 副本，按浏览器支持的编码返回静态资源 |
-| `web/public/`、`web/admin/` | 内嵌下载站与管理后台，`signin.html`、`signin.js` 负责正式站静默登录与弹窗，`identity.js` 管理实时会话和选组，`model.js` 处理项目筛选、排序和分页 |
+| `web/public/` | 内嵌下载站及 `/docs` 接口文档，`docs.js` 提供搜索、复制和公开版本查询 |
+| `web/admin/` | 管理后台，`signin.html`、`signin.js` 负责正式站静默登录与弹窗，`identity.js` 管理实时会话、退出确认和选组，`model.js` 处理项目筛选、排序和分页 |
 | `action.yml`、`action/publish.cjs`、`scripts/sync-release.cjs` | GitHub Action、Node 24 发布客户端与本站 Release 同步，发布后逐个验证文件签名 |
 | [Codex 接入指南](docs/DN7-Distribution-Integration.md) | GitHub Actions 自动发布、平台查询、下载与签名校验 |
 | `deploy/`、`Dockerfile` | 配置、systemd、nginx、容器及示例工作流 |

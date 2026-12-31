@@ -309,7 +309,6 @@ enum Card {
     Site {
         title: String,
         footer: String,
-        github: String,
         logo: String,
     },
     ApiLimits {
@@ -337,12 +336,10 @@ async fn patch_settings(
             Card::Site {
                 title,
                 footer,
-                github,
                 logo,
             } => Settings {
                 title,
                 footer,
-                github,
                 logo,
                 ..current
             },
@@ -388,7 +385,6 @@ fn save_settings(db: &rusqlite::Connection, admin: &auth::Admin, v: Settings) ->
     };
     if !text(&v.title, 80)
         || v.footer.len() > 160
-        || !link(&v.github)
         || (!v.logo.is_empty() && !link(&v.logo))
         || v.max_connections > 10000
         || !(1..=10000).contains(&v.per_ip)

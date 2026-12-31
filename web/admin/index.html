@@ -24,6 +24,13 @@
   </div></header>
   <main><noscript>请启用 JavaScript 管理站点。</noscript></main>
   <dialog aria-labelledby="dialog-title"></dialog>
+  <dialog id="logout-sheet" aria-label="退出确认">
+    <div id="logout-content"></div>
+    <div class="logout-actions">
+      <button type="button" id="logout-cancel" autofocus>取消</button>
+      <button type="button" id="logout-proceed" hidden></button>
+    </div>
+  </dialog>
   <output role="status" hidden></output>
 </body>
 </html>

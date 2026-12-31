@@ -397,6 +397,75 @@ fn corruption_and_missing_keys_never_commit_partial_upgrades() {
 }
 
 #[test]
+fn upgrade_from_v0111_keeps_identity_sessions_settings_and_release_data() {
+    let d = fixture(3);
+    let root = d.path();
+    let db = Connection::open(root.join("data/distribution.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/v4.sql")).unwrap();
+    db.execute_batch(include_str!("../src/v0.1.11.sql"))
+        .unwrap();
+    let signer = Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap();
+    let signature = signer.sign(&Sha256::digest(PAYLOAD));
+    db.execute(
+        "UPDATE files SET signature=? WHERE ready=1",
+        [signature.as_ref()],
+    )
+    .unwrap();
+    db.execute_batch(r#"
+        INSERT INTO distribution_version VALUES(1,'v0.1.11');
+        UPDATE site SET settings='{"title":"Example","github":"https://example.org","mbps":73}';
+        UPDATE auth_policy SET issuer='https://id.dn7.cn',client_digest='bound',environment='production';
+        INSERT INTO dn7_users VALUES('123','alice','Alice',NULL,1,1,10,11,12);
+        INSERT INTO dn7_sessions VALUES('session','123','device',X'CAFE',4000000000,4000000010,0);
+        INSERT INTO events(at,actor,action,subject) VALUES(11,'dn7_id:123','login','');
+    "#).unwrap();
+    let text = |sql: &str| {
+        db.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    let schema_sql = "SELECT group_concat(sql) FROM (SELECT sql FROM sqlite_schema ORDER BY rowid)";
+    let schema = text(schema_sql);
+    let settings = text("SELECT settings FROM site");
+    let cleanup = Command::new(env!("CARGO_BIN_EXE_dn7-distribution"))
+        .current_dir(root)
+        .args(["cleanup", "--config", "site.toml"])
+        .output()
+        .unwrap();
+    assert!(!cleanup.status.success());
+    assert!(String::from_utf8_lossy(&cleanup.stderr).contains("migrate"));
+    migrate(root, true);
+    migrate(root, true);
+    assert_eq!(
+        text("SELECT version FROM distribution_version"),
+        concat!("v", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(text(schema_sql), schema);
+    assert_eq!(text("SELECT settings FROM site"), settings);
+    assert_eq!(
+        text("SELECT client_digest FROM auth_policy WHERE environment='production'"),
+        "bound"
+    );
+    assert_eq!(
+        text(
+            "SELECT hex(tokens) FROM dn7_sessions JOIN dn7_users USING(sub) WHERE sid='device' AND nickname='Alice'"
+        ),
+        "CAFE"
+    );
+    assert_eq!(
+        text("SELECT actor FROM events WHERE action='login'"),
+        "dn7_id:123"
+    );
+    assert_eq!(
+        text("SELECT lower(hex(signature)) FROM files WHERE ready=1"),
+        hex(signature.as_ref())
+    );
+    assert_eq!(
+        text("SELECT target FROM pointers WHERE name='latest' AND project='demo'"),
+        "v1.0.0"
+    );
+}
+
+#[test]
 fn existing_identity_profiles_survive_the_explicit_consolidation_of_the_unreleased_schema() {
     let d = fixture(3);
     let root = d.path();

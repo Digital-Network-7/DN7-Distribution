@@ -2,6 +2,71 @@ use super::*;
 use flate2::read::GzDecoder;
 use std::{collections::BTreeSet, io::Read};
 
+#[tokio::test(flavor = "multi_thread")]
+async fn public_api_guide_is_available_without_an_identity_provider() {
+    let f = Fixture::new().await;
+    f.id.down.store(true, Ordering::SeqCst);
+    let home = f.get("/", "").await;
+    home.status(200);
+    assert!(home.2.contains("href=\"/docs\""));
+    assert!(!home.2.contains(">GitHub"));
+    let docs = f.get("/docs", "").await;
+    docs.status(200);
+    assert!(
+        docs.1[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("text/html")
+    );
+    assert!(!docs.2.contains("dn7-id.js"));
+    assert_eq!(f.id.count(), 0);
+    f.get("/docs/", "").await.status(404);
+    f.get("/admin/api/projects", "").await.status(401);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn api_guide_manifest_can_be_published_and_queried_under_the_docs_slug() {
+    let site = Console::new().await;
+    site.project("docs").await;
+    let key = site.issue("docs", &["upload", "publish"]).await;
+    let key = string(&key["key"]);
+    let guide = site.get("/docs", 200).await.2;
+    let example = guide
+        .split_once("--data '{\n")
+        .unwrap()
+        .1
+        .split_once("\n}'")
+        .unwrap()
+        .0;
+    let batch: Value = serde_json::from_str(&format!("{{{example}}}")).unwrap();
+    let id = site
+        .stage(key, batch, &[("app-linux-x86_64", b"abc")])
+        .await;
+    site.as_key(
+        key,
+        "POST",
+        &format!("/releases/{id}/publish"),
+        json!({}),
+        200,
+    )
+    .await;
+    site.f.id.down.store(true, Ordering::SeqCst);
+    let page = site.get("/docs/", 200).await.2;
+    assert!(page.contains("/docs/v1.0.0/"));
+    let current = site.get("/docs", 200).await.2;
+    assert!(current.contains("value=\"docs\"") && current.contains("/docs/latest.json?os=linux"));
+    let query = "/docs/latest.json?os=linux&arch=x86_64";
+    let response = site.get(query, 200).await.json();
+    let file = &response["files"][0];
+    assert_eq!(site.get(string(&file["url"]), 200).await.2, "abc");
+    site.get(
+        &format!("{query}&installed_sha256={}", string(&file["sha256"])),
+        204,
+    )
+    .await;
+    assert_eq!(site.get("/docs/", 200).await.2, page);
+}
+
 fn assets(html: &str) -> BTreeSet<String> {
     html.split("/assets/")
         .skip(1)
@@ -15,13 +80,65 @@ fn assets(html: &str) -> BTreeSet<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documentation_and_downloads_keep_the_same_navigation_and_site_brand() {
+    fn header(html: &str) -> &str {
+        html.split_once("<header>")
+            .unwrap()
+            .1
+            .split_once("</header>")
+            .unwrap()
+            .0
+    }
+    let site = Console::new().await;
+    site.admin(
+        "PATCH",
+        "/settings",
+        json!({
+            "card":"site","title":"Example & tools","footer":"Example",
+            "logo":"https://example.org/icon.svg"
+        }),
+        200,
+    )
+    .await;
+    let home = site.get("/", 200).await.2;
+    let guide = site.get("/docs", 200).await.2;
+    assert!(header(&home).contains("Example &amp; tools"));
+    assert!(header(&home).contains("https://example.org/icon.svg"));
+    assert!(site.read("/settings").await.get("github").is_none());
+    site.admin(
+        "PATCH",
+        "/settings",
+        json!({"card":"site","title":"Changed","footer":"","logo":"","github":"https://example.org"}),
+        422,
+    )
+    .await;
+    assert_eq!(header(&home), header(&site.get("/xxx/", 200).await.2));
+    let to_docs = r#"href="/docs"><span>API Docs</span>"#;
+    let to_downloads = r#"href="/"><span>Downloads</span>"#;
+    assert!(header(&home).contains(to_docs));
+    assert!(header(&guide).contains(to_downloads));
+    assert_eq!(header(&home).replace(to_docs, to_downloads), header(&guide));
+    for page in [&home, &guide] {
+        let nav = header(page);
+        assert_eq!(nav.matches("<a ").count(), 2);
+        assert_eq!(nav.matches("#external").count(), 1);
+        assert!(!nav.contains("aria-current") && !nav.contains("<select"));
+        assert!(!nav.to_lowercase().contains("github"));
+    }
+    for url in assets(&home).iter().filter(|url| url.contains("download")) {
+        assert!(guide.contains(url), "{url}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn assets_have_byte_exact_fingerprints_and_gzip_only_on_explicit_negotiation() {
     let s = Console::new().await;
     let mut refs = assets(&s.get("/", 200).await.2);
+    refs.extend(assets(&s.get("/docs", 200).await.2));
     let console = s.f.get("/admin/", &s.cookie).await;
     console.status(200);
     refs.extend(assets(&console.2));
-    assert_eq!(refs.len(), 7);
+    assert_eq!(refs.len(), 9);
     for url in &refs {
         let (path, digest) = url.split_once("?v=").unwrap();
         let (headers, body) = s.bytes("GET", url, &[], 200).await;
@@ -85,6 +202,7 @@ async fn assets_have_byte_exact_fingerprints_and_gzip_only_on_explicit_negotiati
     s.publish("v1.0.0", b"123").await;
     for (path, status) in [
         ("/", 200),
+        ("/docs", 200),
         ("/xxx/", 200),
         ("/admin/", 200),
         ("/xxx/v1.0.0/", 200),
@@ -151,7 +269,13 @@ async fn directory_refresh_cannot_resurrect_a_release_during_an_unrelated_save()
     assert!(s.get("/xxx/", 200).await.2.contains("No files"));
     let id = s.publish("v1.0.0", b"data").await;
     assert!(s.get("/xxx/", 200).await.2.contains("v1.0.0"));
-    s.admin("PATCH","/settings",json!({"card":"site","title":"Example & Demo","footer":"Changed","github":"https://example.org","logo":""}),200).await;
+    s.admin(
+        "PATCH",
+        "/settings",
+        json!({"card":"site","title":"Example & Demo","footer":"Changed","logo":""}),
+        200,
+    )
+    .await;
     for path in ["/", "/xxx/", "/xxx/v1.0.0/"] {
         assert!(s.get(path, 200).await.2.contains("Example &amp; Demo"));
     }

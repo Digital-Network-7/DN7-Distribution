@@ -181,7 +181,296 @@ fn bundled_frontends_parse_and_never_offer_a_password_fallback() {
             && CSS.contains(".dropdown svg")
             && CSS.contains("translateY(-50%)")
     );
-    assert!(SCRIPT.contains("DN7_CLASSIFY_KEY") && SCRIPT.contains("secrets.DN7_DISTRIBUTION_KEY"));
+    assert!(!SCRIPT.contains("GitHub Actions") && !SCRIPT.contains("secrets.DN7_DISTRIBUTION_KEY"));
+    assert!(!SCRIPT.contains("GitHub 地址") && !SCRIPT.contains("s.github"));
+}
+
+#[test]
+fn logout_confirmation_requires_the_matching_id_frame_and_never_confirms_for_the_user() {
+    let output = js(
+        r#"
+        const {logoutReceipt} = require('./web/admin/identity.js')
+        const origin='https://id.dn7.cn', request='u'.repeat(43), receipt='r'.repeat(43)
+        const ticket={action:'logout', origin:'https://dist.dn7.cn', request,
+          frame:origin+'/embed/logout?request='+request}
+        const calls=[]
+        global.window=new EventTarget()
+        global.location={origin:ticket.origin}
+        const source={postMessage:(msg,dest)=>calls.push([msg,dest])}
+        let frame
+        global.document={createElement(){return Object.assign(new EventTarget(),{contentWindow:source,
+          remove(){this.removed=true}})}}
+        const host={replaceChildren(el){frame=el;el.dispatchEvent(new Event('load'))}}
+        function send(type, where=origin, who=source, key=request, result=receipt) {
+          window.dispatchEvent(Object.assign(new Event('message'),{origin:where,source:who,data:{type,request:key,receipt:result,height:345}}))
+        }
+        const run=async kind=>{
+          const ctl=new AbortController()
+          const done=logoutReceipt(ticket,host,ctl.signal)
+          send('dn7:complete')
+          send('dn7:ready')
+          send('dn7:complete','https://other.dn7.cn')
+          send('dn7:complete',origin,{})
+          send('dn7:complete',origin,source,'other')
+          send('dn7:complete',origin,source,request,'bad')
+          send('dn7:resize')
+          if(kind==='abort')ctl.abort()
+          else send('dn7:'+kind)
+          const result=await done.catch(()=> 'failed')
+          return [result,frame.removed,frame.src,frame.height]
+        }
+        const results=[]
+        for(const kind of ['cancel','abort','denied','fallback','complete']) results.push(await run(kind))
+        return {results,calls}
+    "#,
+        Value::Null,
+    );
+    for (i, expected) in [
+        Value::Null,
+        Value::Null,
+        json!("failed"),
+        json!("failed"),
+        json!({"request":"u".repeat(43),"receipt":"r".repeat(43)}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = &output["results"][i];
+        assert_eq!(&row[0], expected);
+        assert_eq!(row[1], true);
+        assert_eq!(
+            row[2],
+            format!("https://id.dn7.cn/embed/logout?request={}", "u".repeat(43))
+        );
+        assert_eq!(row[3], "345");
+        assert_eq!(
+            output["calls"][i],
+            json!([{"type":"dn7:init","request":"u".repeat(43)},"https://id.dn7.cn"])
+        );
+    }
+    assert_eq!(output["calls"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn the_console_only_navigates_after_a_verified_logout_or_explicit_full_page_choice() {
+    let controller = SCRIPT
+        .split_once("const exitSheet = ")
+        .unwrap()
+        .1
+        .split_once("api('/me').then")
+        .unwrap()
+        .0;
+    let data = js(
+        r#"
+      async function attempt(mode) {
+        const nodes={}, calls=[], navigations=[], errors=[]
+        const $=s=>nodes[s]??={hidden:false,open:false,disabled:false,
+          showModal(){this.open=true},close(){this.open=false},replaceChildren(){},focus(){}}
+        let blocked=false
+        const identity={debug:mode==='debug'}, watcher={stop(){}}, history={replaceState(){}}
+        const location={replace:to=>navigations.push(to)}
+        const resume=()=>{}, clearConsole=()=>{}, suspend=n=>errors.push(n), error=e=>errors.push(e.message)
+        const api=async path=>{
+          calls.push(path)
+          if(mode==='debug')return {url:'/'}
+          return (mode==='outside'||path==='/logout')?{url:'https://id.dn7.cn/logout/confirm?request=example'}:{}
+        }
+        const logoutReceipt=async()=>{
+          if(mode==='cancel')return null
+          if(mode==='unavailable')throw Error('unavailable')
+          return {request:'ticket', receipt:'once'}
+        }
+        const fetch=async(path,opt)=>{
+          calls.push([path,JSON.parse(opt.body),opt.method,opt.credentials,opt.redirect])
+          return {status:mode==='failed'?401:204}
+        }
+        eval('const exitSheet = '+input)
+        await $('#logout').onclick()
+        const before=[...navigations], started=[...calls], visible=$('#logout-sheet').open
+        if(visible&&!$('#logout-proceed').hidden)await $('#logout-proceed').onclick()
+        return {before,started,visible,calls,navigations,errors}
+      }
+      return Promise.all(['cancel','outside','unavailable','debug','verified','failed'].map(attempt))
+    "#,
+        json!(controller),
+    );
+    for i in [0, 1, 2, 3, 5] {
+        assert_eq!(data[i]["before"], json!([]));
+    }
+    assert_eq!(data[0]["visible"], false);
+    assert_eq!(data[0]["calls"], json!(["/logout?mode=embed"]));
+    for i in [1, 2] {
+        assert_eq!(data[i]["visible"], true);
+        assert_eq!(
+            data[i]["navigations"],
+            json!(["https://id.dn7.cn/logout/confirm?request=example"])
+        );
+    }
+    assert_eq!(data[3]["started"], json!([]));
+    assert_eq!(data[3]["calls"], json!(["/logout"]));
+    assert_eq!(data[3]["navigations"], json!(["/"]));
+    assert_eq!(
+        data[4]["calls"],
+        json!(["/logout?mode=embed",["/admin/oidc/logout/complete",
+        {"request":"ticket","receipt":"once"},"POST","same-origin","error"]])
+    );
+    assert_eq!(data[4]["navigations"], json!(["/"]));
+    assert!(!data[5]["errors"].as_array().unwrap().is_empty());
+    assert_eq!(data[5]["navigations"], json!([]));
+}
+
+#[test]
+fn docs_query_can_only_read_public_metadata_and_handles_unchanged_files() {
+    let output = js(
+        r#"
+        const {publicQuery,queryMetadata}=require('./web/public/docs.js')
+        const base={project:'test-app',channel:'latest',os:'linux',arch:'x86_64'}
+        const paths=[publicQuery(base),publicQuery({...base,os:'',channel:'preview'}),
+          publicQuery({project:'test-app',channel:'version',version:'v1.2+test',installed_sha256:'a'.repeat(64)})]
+        const invalid=[{project:'../admin'},{project:'//host'},{project:'admin'},{project:'api'},
+          {channel:'version',version:'../keys'},{channel:'latest.json?extra'},{installed_sha256:'bad'},
+          {channel:'version',version:'latest'},{arch:'wrong&hidden=1'}].map(v=>publicQuery({...base,...v}))
+        const calls=[]
+        global.fetch=async(path,opts)=>{
+          calls.push([path,opts.method,opts.credentials,opts.mode,opts.redirect])
+          return {status:204, json:()=>{throw Error('must not parse a 204')}}
+        }
+        const same=await queryMetadata(base)
+        const bad=await queryMetadata({project:'admin',channel:'latest'}).catch(()=>null)
+        return {paths,invalid,calls,same,bad}
+    "#,
+        Value::Null,
+    );
+    assert_eq!(
+        output["paths"],
+        json!([
+            "/test-app/latest.json?os=linux&arch=x86_64",
+            "/test-app/preview.json?arch=x86_64",
+            format!(
+                "/test-app/v1.2%2Btest/manifest.json?installed_sha256={}",
+                "a".repeat(64)
+            )
+        ])
+    );
+    assert_eq!(
+        output["invalid"],
+        json!([null, null, null, null, null, null, null, null, null])
+    );
+    assert_eq!(
+        output["calls"],
+        json!([[
+            "/test-app/latest.json?os=linux&arch=x86_64",
+            "GET",
+            "omit",
+            "same-origin",
+            "error"
+        ]])
+    );
+    assert_eq!(output["same"]["status"], 204);
+    assert!(output["bad"].is_null());
+}
+
+#[test]
+fn public_navigation_follows_only_browser_languages_and_preserves_the_brand() {
+    let result = js(
+        r#"
+        function run(directory) {
+          let navigator = {languages:['zh-CN']}
+          const link = {}, brand = Object.freeze({textContent:'DN7'})
+          const nav = {setAttribute(){},querySelector:s=>s.endsWith(' span') ? link : null}
+          const control = {setAttribute(){},options:[],dataset:{i18n:'items'}}
+          const nodes = {'header nav':nav,'.brand bdi':brand,'.tools input':control,
+            '.tools select':control,'.tools button':control,'footer [data-count]':control}
+          const document = {documentElement:{},getElementById:id=>id==='host' && directory ? {} : null,
+            querySelector:s=>nodes[s]||null,querySelectorAll:()=>[]}
+          const location = Object.freeze({host:'example.org',search:'?lang=sv',hash:'#lang=sv'})
+          const listeners = []
+          const window = {addEventListener(name,handler){if(name==='languagechange')listeners.push(handler)}}
+          eval(input)
+          const read = ()=>[link.textContent,nav.lang,nav.dir,document.documentElement.lang]
+          const rows = [read()]
+          for (const prefs of [{languages:['ja-JP']},{languages:['ar','zh-TW']},
+              {language:'zh_HK'},{languages:['en-US','zh-CN']},{languages:['xx']},{},
+              {get languages(){throw Error('blocked')}}]) {
+            navigator=prefs
+            listeners.forEach(fn=>fn())
+            rows.push(read())
+          }
+          return rows
+        }
+        return [run(true),run(false)]
+    "#,
+        json!(DIRECTORY),
+    );
+    let expected = [
+        ("API 文档", "下载站", "zh-Hans", "ltr", "zh-CN"),
+        ("API ドキュメント", "ダウンロード", "ja", "ltr", "en"),
+        ("وثائق API", "التنزيلات", "ar", "rtl", "zh-CN"),
+        ("API 文件", "下載站", "zh-Hant", "ltr", "zh-CN"),
+        ("API Docs", "Downloads", "en", "ltr", "en"),
+    ];
+    for i in 0..8 {
+        let (docs, site, locale, dir, body) = expected[i.min(expected.len() - 1)];
+        assert_eq!(result[0][i], json!([docs, locale, dir, locale]));
+        assert_eq!(result[1][i], json!([site, locale, dir, body]));
+    }
+}
+
+#[test]
+fn guide_relabels_content_and_search_in_place_on_browser_language_change() {
+    let result = js(
+        r#"
+        const module = undefined, listeners = []
+        function addEventListener(name, fn) { if (name==='languagechange') listeners.push(fn) }
+        const window = {addEventListener}, requestAnimationFrame = () => {}
+        const navigator = {languages:['zh-CN']}
+        const location = Object.freeze({origin:'https://example.org',hash:'',protocol:'https:'})
+        const heading = {firstChild:{data:'API reference'},dataset:{zh:'API 文档'},
+          get textContent(){return this.firstChild.data},hash:'#api'}
+        const section = {id:'api',matches:()=>true,querySelector:()=>heading}
+        const search = {value:'API'}, jump = {options:[],add(o){this.options.push(o)}}
+        const results = {replaceChildren(){this.childElementCount=0},
+          append(a){this.childElementCount++;this.label=a.textContent}}
+        const form = {elements:{os:{add(){}},arch:{add(){}},channel:{value:'latest'},version:{}}}
+        class Option { constructor(text,value){Object.assign(this,{text,value})} }
+        class FormData { constructor(){return [['project','my-app'],['channel','latest']]} }
+        const nodes = {'header nav':{setAttribute(){},querySelector:()=>({})},'#section-select':jump,
+          '#doc-search':search,'#matches':results,'#explorer':form,'#request-path':{},'#response':{}}
+        const document = {
+          title:'API Docs · DN7',documentElement:{classList:{add(){}}},addEventListener,
+          getElementById:id=>id==='api' ? section : null,createElement:()=>({}),
+          querySelector:s=>nodes[s]||null,
+          querySelectorAll:s=>['[data-zh]','.contents a'].includes(s) ? [heading] : []
+        }
+        for(const id of ['#result','#query','#copy-url','#version-field','[data-list=os]','[data-list=arch]']) nodes[id]={}
+        eval(input[0])
+        eval(input[1])
+        nodes['#response'].textContent='existing query'
+        search.oninput()
+        const read=()=>[document.title,heading.textContent,jump.options[0].text,results.label]
+        const rows=[read()]
+        for(const tags of [['de-DE'],['zh-TW']]) {
+          navigator.languages=tags
+          listeners.forEach(fn=>fn())
+          rows.push(read())
+        }
+        return [rows,nodes['#response'].textContent,nodes['#request-path'].textContent]
+    "#,
+        json!([
+            DIRECTORY,
+            include_str!(concat!(env!("OUT_DIR"), "/docs.js"))
+        ]),
+    );
+    let zh = json!(["API 文档 · DN7", "API 文档", "API 文档", "API 文档"]);
+    let en = json!([
+        "API Docs · DN7",
+        "API reference",
+        "API reference",
+        "API reference"
+    ]);
+    assert_eq!(result[0], json!([zh, en, zh]));
+    assert_eq!(result[1], "existing query");
+    assert_eq!(result[2], "https://example.org/my-app/latest.json");
 }
 
 #[test]
@@ -215,7 +504,7 @@ fn the_full_locale_table_uses_browser_preferences_without_touching_urls() {
         .split_once("  const keys =")
         .unwrap()
         .1
-        .split_once("  document.getElementById")
+        .split_once("  const host = document.getElementById")
         .unwrap()
         .0;
     let mut inputs: Vec<_> = languages.iter().map(|(l, _, _)| json!(["xx", l])).collect();
@@ -252,6 +541,10 @@ fn the_full_locale_table_uses_browser_preferences_without_touching_urls() {
         "location.href",
         "location.replace",
         "location.assign",
+        "location.search",
+        "localStorage",
+        "sessionStorage",
+        "document.cookie",
         "history.",
         "fetch(",
     ] {

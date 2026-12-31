@@ -6,11 +6,51 @@ use rusqlite::Connection;
 
 const LOGOUT: &str = "__Secure-dn7_logout";
 
-pub async fn start(State(s): State<Site>, Extension(admin): Extension<Admin>) -> Result<Response> {
+#[derive(Deserialize)]
+pub struct Options {
+    mode: Option<String>,
+}
+
+pub async fn start(
+    State(s): State<Site>,
+    Extension(admin): Extension<Admin>,
+    h: HeaderMap,
+    Query(options): Query<Options>,
+) -> Result<Response> {
     let who = admin.subject;
     let p = provider(&s)?;
     if p.debug() {
         return debug_logout(&s, p, &admin.id, &who).await;
+    }
+    if options.mode.as_deref() == Some("embed") && browser::supported(p) {
+        browser::check_origin(p, &h)?;
+        let tokens = p.credentials(&s, &admin.id).await?;
+        // DN7 ID validates the origin against a registered login callback, even for logout.
+        let callback = format!("{}/admin/oidc/callback", p.remote.origin);
+        let ticket = browser::issue(
+            &p.remote,
+            "logout",
+            &[
+                ("action", "logout"),
+                ("redirect_uri", &callback),
+                ("token", &tokens.access),
+            ],
+        )
+        .await?;
+        let state = embedded_state(&ticket.request);
+        let payload = p.vault.seal(&state, &who)?;
+        save_flow(
+            &s,
+            "logout",
+            &state,
+            &admin.id,
+            Flow {
+                session: None,
+                payload: Some(payload),
+            },
+            300,
+        )?;
+        return Ok(Json(ticket).into_response());
     }
     let tokens = p.credentials(&s, &admin.id).await?;
     let state = token()?;
@@ -44,6 +84,42 @@ pub async fn start(State(s): State<Site>, Extension(admin): Extension<Admin>) ->
     Ok((
         [(header::SET_COOKIE, cookie(LOGOUT, &browser, 300))],
         Json(json!({"url":url})),
+    )
+        .into_response())
+}
+
+fn embedded_state(request: &str) -> String {
+    sha(format!("embed-logout:{request}"))
+}
+
+#[derive(Deserialize)]
+struct Outcome {
+    action: String,
+    ended: bool,
+}
+
+// A back-channel notice can arrive first. The initiating session cookie and
+// one-use flow must still match, but its access token may already be revoked.
+pub(super) async fn complete(
+    State(s): State<Site>,
+    h: HeaderMap,
+    Json(receipt): Json<browser::Receipt>,
+) -> Result<Response> {
+    let p = provider(&s)?;
+    browser::check_origin(p, &h)?;
+    let id = session(&h)?;
+    let state = embedded_state(receipt.request()?);
+    let flow = take_flow(&s, "logout", &state, &id)?;
+    let who: Subject = p.vault.open(&state, flow.payload.ok_or(AUTH)?)?;
+    let result: Outcome = receipt.redeem(&p.remote).await?;
+    if result.action != "logout" || !result.ended {
+        return Err(AUTH);
+    }
+    s.db(|db| end(db, &who, &format!("embed:{state}")))?;
+    p.signal(&who.sub, Some(who.sid));
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, cookie(SESSION, "", 0))],
     )
         .into_response())
 }
@@ -199,5 +275,11 @@ pub(crate) async fn admin_page(s: &Site, h: &HeaderMap, uri: &Uri) -> Result<Res
         p.sync_profile(s, &id, &who.subject).await?;
         return redirect("/admin/", &[]);
     }
-    Ok(Html(crate::assets::ADMIN).into_response())
+    let mut page = Html(crate::assets::ADMIN).into_response();
+    if browser::supported(p) {
+        page.headers_mut().insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static(
+            "default-src 'none'; img-src 'self' https:; connect-src 'self'; style-src 'self'; script-src 'self'; frame-src https://id.dn7.cn/embed/logout; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        ));
+    }
+    Ok(page)
 }

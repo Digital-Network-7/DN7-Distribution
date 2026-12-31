@@ -4,13 +4,15 @@ A self-contained software download site with an embedded admin console, project-
 
 [中文使用说明](README.zh-CN.md) · [API](API.md) · [Integration guide for Codex (中文)](docs/DN7-Distribution-Integration.md) · [Deployment and operations](deploy/README.md) · [Architecture](ARCHITECTURE.md)
 
+Open **API Docs** at `/docs` for the English and Chinese reference for updates, downloads, verification and project publishing, including GitHub Actions examples. The version explorer sends credential-free GET requests to the current site only.
+
 ## Run on Linux
 
 Download the matching executable from [Releases](https://github.com/Digital-Network-7/DN7-Distribution/releases) into a dedicated writable directory. Choose `x86_64` or `aarch64` (ARM64) using `uname -m`. File signatures require v0.1.5 or later with the matching database migration.
 
 ```sh
-chmod +x ./dn7-distribution-v0.1.11-linux-x86_64
-./dn7-distribution-v0.1.11-linux-x86_64
+chmod +x ./dn7-distribution-v0.1.12-linux-x86_64
+./dn7-distribution-v0.1.12-linux-x86_64
 ```
 
 On first launch, the executable creates `config.toml` and `data/` beside itself and starts a public download site at `http://127.0.0.1:8080/`. Later launches reuse that directory. Edit `server.listen` to change the port. Configure DN7 ID over HTTPS before using the console.
@@ -27,6 +29,8 @@ Dist uses the DN7 ID v0.1.9 API. By default, only system administrators (`is_sys
 
 On `dist.dn7.cn`, the guest page checks for an existing DN7 ID session silently. When interaction is required, DN7 ID renders its form inside a themed dialog. If the SDK or frame cannot open, the browser switches to a top-level sign-in. Local debugging always uses the top-level flow. Public downloads never load the identity SDK.
 
+On the production site, selecting sign-out opens a DN7 ID confirmation sheet at the bottom of the console. Cancelling keeps the session. Confirming ends the current device's shared session and returns to the download site. If the sheet fails to load, users can explicitly open the full-page confirmation.
+
 In production, select groups by name to grant console access. Dist checks current membership against the selected UUIDs. Membership in any selected group is sufficient. The DN7-ID 管理员 group has no automatic access. Clearing the selection limits access to system administrators.
 
 Use [local debugging](deploy/dn7-id-debug.toml) with separate debug credentials, a dedicated data directory and the callback `https://localhost:8443/admin/oidc/callback`. Only system administrators can sign in. Group selection is disabled. Debug sign-out revokes the debug token and leaves production sessions intact. In production profile and security changes go through DN7 ID, and sign-out ends the unified session on the current device.
@@ -37,7 +41,7 @@ The executable includes [webpki-roots trust data under CDLA-Permissive-2.0](docs
 
 **Before upgrading an existing site**, stop the service and [back up the entire data directory](deploy/README.md#磁盘快照和在线清理). For v0.1.1 and earlier, first follow the [project schema instructions](deploy/README.md#项目字段变更). For legacy schemas v1–v4 and older release tags, [restore and test a backup](deploy/README.md#平台元数据升级) first. With the service stopped, use the new binary to run `migrate --config /path/to/config.toml` on the restored copy. Verify the files and signatures before switching to the upgraded data directory. The v0.1.11 migration drops local accounts and login sessions, while preserving business data and audit history.
 
-Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database versioned with the complete application tag (currently `v0.1.11`) and generates a site signing key. The default data directory is `data/` beside the configuration file.
+Use Rust 1.96 or newer, a C/C++ toolchain and CMake to build from source. Start with an empty data directory. Initialization creates a SQLite database versioned with the complete application tag (currently `v0.1.12`) and generates a site signing key. The default data directory is `data/` beside the configuration file.
 
 ```sh
 cargo build --release --locked
@@ -49,7 +53,7 @@ cp -n config.example.toml config.toml
 
 `check` validates the configuration, TLS materials and configured credential files offline. `serve` creates a fresh site in an empty data directory. Once DN7 ID is configured, open `/admin/` on the registered HTTPS origin to create projects and publish files.
 
-Visit [the public directory](http://127.0.0.1:8080/) on the default listener. Visitors share one URL across 21 locales with an English fallback. Downloads support HEAD, single byte ranges, SHA-256 and configurable bandwidth and concurrency limits. By default, the site allows unlimited concurrent downloads (0) and up to 12 per IP. Bandwidth defaults to 100 Mbps site-wide, 30 Mbps per IP and 24 Mbps per connection. Set a bandwidth limit to 0 to disable it.
+Visit [the public directory](http://127.0.0.1:8080/) on the default listener. The directory and navigation support 21 locales. API documentation is available in English and Chinese. Both pages follow browser preferences automatically, with English as the fallback. There is no language selector or language-specific URL. Downloads support HEAD, single byte ranges, SHA-256 and configurable bandwidth and concurrency limits. By default, the site allows unlimited concurrent downloads (0) and up to 12 per IP. Bandwidth defaults to 100 Mbps site-wide, 30 Mbps per IP and 24 Mbps per connection. Set a bandwidth limit to 0 to disable it.
 
 The console is in Chinese. Use 项目 for projects, 手动发布 to publish manually, 管理 Key for project keys and 设置 for settings. Manual hashing requires HTTPS or loopback and supports up to 512 MiB per file. The streaming API supports up to 64 GiB per file. Disabled projects hide existing downloads. Removing a release reserves its version for the life of the project. Projects require a directory path and a description. To permanently delete a project, choose 编辑项目 → 删除项目, type the directory path and confirm. Keys, versions, files and project statistics are removed. The path can be reused. Site totals and audit history are retained.
 

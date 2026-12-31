@@ -126,6 +126,7 @@ pub fn routes(production: bool) -> Router<Site> {
         routes = routes
             .route("/admin/oidc/browser/start", post(browser::start))
             .route("/admin/oidc/browser/complete", post(browser::complete))
+            .route("/admin/oidc/logout/complete", post(logout::complete))
             .route("/admin/oidc/logout/callback", get(logout::returned))
             .route("/admin/oidc/backchannel", post(logout::backchannel))
             .route("/admin/oidc/events", post(events::receive));

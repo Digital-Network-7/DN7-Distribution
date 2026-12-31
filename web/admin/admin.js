@@ -35,7 +35,6 @@ const paths = {
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M5 20a7 6 0 0 1 14 0',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
   check: 'M5 12l4 4L19 6', plus: 'M12 5v14M5 12h14',
-  code: 'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   copy: 'M9 9h11v12H9zM5 16H4V3h11v2',
 }
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`
@@ -672,25 +671,12 @@ function keyDetail() {
   $('#key-detail').hidden = false
   $('#select-hint').hidden = true
   const list = keys.filter(k => k.project === p.slug)
-  const step = `- name: Publish ${p.slug}
-  uses: Digital-Network-7/DN7-Distribution@main
-  with:
-    server: ${location.protocol === 'https:' ? location.origin : 'https://downloads.example.org'}
-    api-key: \${{ secrets.DN7_DISTRIBUTION_KEY }}
-    version: \${{ github.ref_name }}
-    files: dist/**`
   $('#key-detail').innerHTML = `<section class="key-panel">
     <div class="row"><div><h2>${scope(p)}</h2><p>项目密钥 · ${list.length} 把</p></div>
       ${p.enabled ? button('issue','新建 Key','primary') : badge('disabled')}</div>
     ${p.enabled ? '' : '<p class="warning">项目已停用，所有 Key 暂停使用。重新启用项目后可继续签发。</p>'}
     ${list.map(keyRow).join('') || `<div class="placeholder"><span class="symbol">${icon('keys')}</span>
-       <h3>暂无 API Key</h3>${p.enabled ? '<p>为这个项目创建 Key，即可从 GitHub Actions 自动发布。</p>' : ''}</div>`}
-    </section>
-    <section class="workflow">
-      <div class="row"><h2>${icon('code')} GitHub Actions</h2>${button('copy','复制步骤','','step')}</div>
-      <p>在构建仓库中添加 Secret <code>DN7_DISTRIBUTION_KEY</code>，使用 <b>${escapeHtml(p.name)}</b> 同时具有上传和发布权限的 Key。仅用于修改版本分类的 Key 请另存为 <code>DN7_CLASSIFY_KEY</code>。</p>
-      <details><summary>查看工作流步骤</summary><p>请确认 HTTPS 地址，并在 Action 上线后将 @main 换成已审查的提交 SHA。</p>
-      <textarea id="step" readonly aria-label="GitHub Actions 步骤" rows="8">${escapeHtml(step)}</textarea></details>
+       <h3>暂无 API Key</h3></div>`}
     </section>`
 }
 function issue(old) {
@@ -732,7 +718,7 @@ function settings(s, account, proxy) {
       <div class="save"><button type="submit" class="primary">${icon('check')}保存${labels[id]}</button></div>
     </form></details>`
   const siteFields = `<div class="grid">${field('title','站点名称',s.title)}
-    ${field('footer','页脚',s.footer,'')}${field('github','GitHub 地址',s.github,'required type=url')}
+    ${field('footer','页脚',s.footer,'')}
     ${field('logo','Logo 地址（留空使用默认图标）',s.logo,'type=url')}</div>`
   const limitField = (name,label,unit,min=0,max=1000000) =>
     `<label>${label}<span class="limit-field">
@@ -1025,8 +1011,6 @@ async function action(task,id) {
       const input = document.getElementById(id)
       try { await navigator.clipboard.writeText(input.value) }
       catch {
-        const details = input.closest('details')
-        if (details) details.open = true
         input.select()
         throw Error('已选中，请手动复制')
       }
@@ -1091,14 +1075,86 @@ document.addEventListener('click', e => {
   if (b?.dataset.tab) show(b.dataset.tab).catch(error)
   if (b?.dataset.task) action(b.dataset.task,b.dataset.id).catch(error)
 })
-$('#logout').onclick = async () => {
+const exitSheet = $('#logout-sheet')
+const exitBody = $('#logout-content')
+const exitCancel = $('#logout-cancel')
+const exitProceed = $('#logout-proceed')
+let exiting
+function finishExit(url) {
+  blocked = true
+  watcher.stop()
+  exitSheet.close()
+  clearConsole()
+  history.replaceState(null,'')
+  location.replace(url)
+}
+function cancelExit() {
+  if (exitCancel.disabled) return
+  exiting?.abort()
+  exiting = null
+  exitSheet.close()
+  exitBody.replaceChildren()
+  if (!blocked) resume()
+}
+exitSheet.oncancel = e => { e.preventDefault(); cancelExit() }
+exitCancel.onclick = cancelExit
+function exitPrompt(message, label, proceed) {
+  exitBody.textContent = message
+  exitCancel.hidden = exitProceed.hidden = false
+  exitProceed.textContent = label
+  exitProceed.onclick = proceed
+  exitCancel.focus()
+}
+async function standaloneExit() {
+  exitProceed.disabled = exitCancel.disabled = true
   try {
     const result = await api('/logout',{})
+    finishExit(result.url)
+  } catch (e) {
+    exitSheet.close()
+    error(e)
+  } finally {
+    exitProceed.disabled = exitCancel.disabled = false
+  }
+}
+$('#logout').onclick = async () => {
+  if (!identity || blocked || exitSheet.open) return
+  exitCancel.hidden = false
+  exitBody.textContent = '正在连接 DN7 ID…'
+  exitProceed.hidden = true
+  exitSheet.showModal()
+  if (identity.debug) {
+    return exitPrompt('退出本地调试？正式环境的登录不受影响。','退出调试',standaloneExit)
+  }
+  const controller = exiting = new AbortController()
+  const {signal} = controller
+  try {
+    const ticket = await api('/logout?mode=embed', {})
+    if (signal.aborted) return
+    if (ticket.url) {
+      return exitPrompt('此站点需要在 DN7 ID 页面确认全域退出。', '前往 DN7 ID 确认', () => finishExit(ticket.url))
+    }
+    const receipt = await logoutReceipt(ticket, exitBody, signal, () => { exitCancel.hidden = true })
+    if (signal.aborted) return
+    if (!receipt) return cancelExit()
     watcher.stop()
-    clearConsole()
-    history.replaceState(null,'')
-    location.assign(result.url)
-  } catch (e) { error(e) }
+    exitCancel.disabled = true
+    exitBody.textContent = '正在完成全域退出…'
+    const response = await fetch('/admin/oidc/logout/complete', {
+      method:'POST', credentials:'same-origin', redirect:'error', referrerPolicy:'strict-origin',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify(receipt), signal:AbortSignal.timeout(10000)
+    })
+    if (response.status !== 204) throw Object.assign(Error('未能核实退出结果'), {status:response.status})
+    finishExit('/')
+  } catch (e) {
+    if (signal.aborted) return
+    if (exitCancel.disabled || blocked) {
+      exitSheet.close()
+      suspend(e.status || 503)
+    } else {
+      exitPrompt(e.message || '无法加载退出确认。', '前往 DN7 ID 确认', standaloneExit)
+    }
+  }
 }
 api('/me').then(enter).catch(e => {
   if (!identity) suspend(e.status || 503)

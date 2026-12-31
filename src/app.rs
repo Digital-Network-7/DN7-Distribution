@@ -115,6 +115,7 @@ pub(crate) fn router(s: Site) -> Router {
     Router::new()
         .merge(crate::oidc::routes(production))
         .route("/healthz", get(|| async { "ok\n" }))
+        .route("/docs", get(public::docs))
         .route("/admin", get(auth::page))
         .route("/admin/", get(auth::page))
         .merge(crate::assets::routes())

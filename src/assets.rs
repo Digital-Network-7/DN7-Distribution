@@ -10,6 +10,7 @@ use axum::{
 pub const LOGO: &str = include_str!(concat!(env!("OUT_DIR"), "/dn7.svg.url"));
 pub const ICONS: &str = include_str!(concat!(env!("OUT_DIR"), "/directory.svg.url"));
 pub const DIRECTORY: &str = include_str!(concat!(env!("OUT_DIR"), "/public.html"));
+pub const DOCS: &str = include_str!(concat!(env!("OUT_DIR"), "/docs.html"));
 
 pub const ADMIN: &str = include_str!(concat!(env!("OUT_DIR"), "/admin.html"));
 pub const SIGNIN: &str = include_str!(concat!(env!("OUT_DIR"), "/signin.html"));
@@ -34,6 +35,8 @@ pub fn routes() -> Router<Site> {
         .route("/assets/charts.js", asset!("charts.js", JS))
         .route("/assets/download.css", asset!("download.css", CSS))
         .route("/assets/download-i18n.js", asset!("download-i18n.js", JS))
+        .route("/assets/docs.js", asset!("docs.js", JS))
+        .route("/assets/docs.css", asset!("docs.css", CSS))
         .route("/assets/dn7.svg", asset!("dn7.svg", "image/svg+xml"))
         .route(
             "/assets/directory.svg",

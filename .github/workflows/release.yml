@@ -39,6 +39,10 @@ jobs:
           {
             echo '独立软件分发站，内置下载目录、管理后台、发布 API 和 SQLite。'
             echo
+            echo '下载站内置 API 文档，提供版本查询、下载验签和 GitHub Actions 接入示例。顶部导航可在下载站与文档间切换，语言自动跟随浏览器。'
+            echo
+            echo '正式后台在当前页面打开 DN7 ID 全域退出确认。取消可继续使用，确认后结束当前设备的统一登录并返回下载站。'
+            echo
             echo '运行 `uname -m`，下载与系统架构对应的 Linux 可执行文件。放到可写的独立目录中，无需解压。'
             echo
             echo '```sh'
@@ -56,7 +60,7 @@ jobs:
             echo
             echo "[客户端接入与验签指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/DN7-Distribution-Integration.md)"
             echo
-            echo "升级前先备份并验证恢复，再用目标程序对停服副本执行迁移。数据库跟随软件版本，旧账号和登录会话将删除，保留项目、版本、文件、Key 和操作记录。详见[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#v0111-数据库升级)。"
+            echo "升级前先停服、备份并验证恢复，再对恢复副本执行迁移。数据库版本跟随软件版本。从 v0.1.11 正式版升级会保留已有 DN7 ID 会话。更早版本的本地账号和密码会话将在迁移时移除。详见[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/deploy/README.md#数据库升级)。"
             echo
             echo '### SHA-256'
             echo '```text'

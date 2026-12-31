@@ -234,6 +234,26 @@ async fn id_service(State(id): State<Arc<Mock>>, req: Request) -> Response {
             id.revocations.fetch_add(1, Ordering::SeqCst);
             return StatusCode::OK.into_response();
         }
+        "/api/v1/app/browser" if form.get("action").is_some_and(|v| v == "logout") => {
+            if parts.method != "POST"
+                || id.debug
+                || form.len() != 3
+                || form.get("redirect_uri") != Some(&id.data("callback"))
+                || !matches!(
+                    form.get("token").map(String::as_str),
+                    Some("access-first" | "access-next")
+                )
+            {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let request = format!("L{}", &token().unwrap()[..42]);
+            let mut ticket = json!({"action":"logout","origin":id.origin,"request":request,
+                "frame":format!("{iss}/embed/logout?request={request}"),"private":"ignored"});
+            for (k, v) in id.browser_ticket.lock().unwrap().as_object().unwrap() {
+                ticket[k] = v.clone();
+            }
+            ticket
+        }
         "/api/v1/app/browser" => {
             if parts.method != "POST"
                 || id.debug
@@ -272,8 +292,11 @@ async fn id_service(State(id): State<Arc<Mock>>, req: Request) -> Response {
             {
                 return StatusCode::BAD_REQUEST.into_response();
             }
-            let mut reply =
-                json!({"action":"login","state":id.field("state"),"iss":iss,"code":"ok"});
+            let mut reply = if form["request"].starts_with('L') {
+                json!({"action":"logout","ended":true})
+            } else {
+                json!({"action":"login","state":id.field("state"),"iss":iss,"code":"ok"})
+            };
             for (k, v) in id.browser_reply.lock().unwrap().as_object().unwrap() {
                 reply[k] = v.clone();
             }

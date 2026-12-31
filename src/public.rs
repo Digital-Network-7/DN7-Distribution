@@ -245,13 +245,17 @@ impl Catalog {
         &self.data.purge
     }
 
-    // Cache only the root and known project listings. Never hold the LRU lock
-    // while escaping text, rendering HTML or sending a response.
     fn directory(&self, key: &str, segments: &[String], rows: &[Row]) -> Result<Bytes> {
+        self.cached(key, || render(&self.config, segments, rows))
+    }
+
+    // Cache only the guide, root and known project listings. Never hold the LRU lock
+    // while escaping text, rendering HTML or sending a response.
+    fn cached(&self, key: &str, render_page: impl FnOnce() -> String) -> Result<Bytes> {
         if let Some(hit) = self.pages.lock().map_err(|_| INTERNAL)?.get(key).cloned() {
             return Ok(hit);
         }
-        let body = Bytes::from(render(&self.config, segments, rows));
+        let body = Bytes::from(render_page());
         if body.len() <= MAX_PAGE_BYTES {
             self.pages
                 .lock()
@@ -505,36 +509,83 @@ fn render(c: &Settings, segments: &[String], rows: &[Row]) -> String {
         }
         body.push_str("</ul>")
     }
+    let (kind, columns) = match segments.len() {
+        0 => (
+            "projects",
+            r#"<span data-i18n="latest">Latest version</span><span data-i18n="platform">Platform</span><span data-i18n="time">Updated</span>"#,
+        ),
+        1 => (
+            "versions",
+            r#"<span data-i18n="type">Type</span><span data-i18n="files">Files</span><span data-i18n="size">Size</span><span data-i18n="time">Updated</span>"#,
+        ),
+        _ => (
+            "files",
+            r#"<span data-i18n="platform">Platform</span><span data-i18n="size">Size</span><span data-i18n="download">Download</span>"#,
+        ),
+    };
+    branded(
+        c,
+        crate::assets::DIRECTORY,
+        body.len(),
+        |out, name| match name {
+            "crumbs" => out.push_str(&trail),
+            "listing" => out.push_str(&body),
+            "count" => out.push_str(&rows.len().to_string()),
+            "kind" => out.push_str(kind),
+            "columns" => out.push_str(columns),
+            "countKey" => out.push_str(if segments.len() >= 2 {
+                "items"
+            } else {
+                "folders"
+            }),
+            _ => unreachable!(),
+        },
+    )
+}
+
+pub async fn docs(State(s): State<Site>) -> Result<Html<Bytes>> {
+    let current = s.catalog.load();
+    let snapshot = current.as_ref().ok_or(INTERNAL)?;
+    // Slugs never contain a slash. A project named "docs" still owns /docs/.
+    let guide = snapshot.cached("/docs", || {
+        let project = snapshot.data.index.iter().find(|p| p.latest.is_some());
+        branded(
+            &snapshot.config,
+            crate::assets::DOCS,
+            0,
+            |out, name| match name {
+                "example" => out.push_str(&esc(project.map_or("dn7-distribution", |p| &p.name))),
+                _ => unreachable!(),
+            },
+        )
+    })?;
+    Ok(Html(guide))
+}
+
+fn branded(
+    c: &Settings,
+    template: &str,
+    extra: usize,
+    mut render: impl FnMut(&mut String, &str),
+) -> String {
     let logo = if c.logo.is_empty() {
         crate::assets::LOGO
     } else {
         &c.logo
     };
-    let template = crate::assets::DIRECTORY;
-    let mut out = String::with_capacity(template.len() + body.len());
+    let mut out = String::with_capacity(template.len() + extra);
     for part in template.split("{{") {
         if let Some((name, tail)) = part.split_once("}}") {
             match name {
                 "title" => out.push_str(&esc(&c.title)),
                 "footer" => out.push_str(&esc(&c.footer)),
                 "logo" => out.push_str(&esc(logo)),
-                "github" => out.push_str(&esc(&c.github)),
-                "crumbs" => out.push_str(&trail),
-                "listing" => out.push_str(&body),
-                "count" => out.push_str(&rows.len().to_string()),
-                "kind" => out.push_str(match segments.len(){0=>"projects",1=>"versions",_=>"files"}),
-                "columns"=>out.push_str(match segments.len(){
-                    0=>r#"<span data-i18n="latest">Latest version</span><span data-i18n="platform">Platform</span><span data-i18n="time">Updated</span>"#,
-                    1=>r#"<span data-i18n="type">Type</span><span data-i18n="files">Files</span><span data-i18n="size">Size</span><span data-i18n="time">Updated</span>"#,
-                    _=>r#"<span data-i18n="platform">Platform</span><span data-i18n="size">Size</span><span data-i18n="download">Download</span>"#,
-                }),
-                "product"=>if c.title=="DN7" {out.push_str("<span>/</span><b>Distribution</b>");},
-                "countKey" => out.push_str(if segments.len() >= 2 {
-                    "items"
-                } else {
-                    "folders"
-                }),
-                _ => unreachable!(),
+                "product" => {
+                    if c.title == "DN7" {
+                        out.push_str("<span>/</span><b>Distribution</b>");
+                    }
+                }
+                _ => render(&mut out, name),
             }
             out.push_str(tail);
         } else {

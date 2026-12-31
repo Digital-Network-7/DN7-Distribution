@@ -21,6 +21,7 @@ fn row_symbols(sprite: &str, names: &[&str]) -> String {
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=web");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let header = fs::read_to_string("web/public/header.html")?;
     // Icons must be finalized before the script that embeds their URLs.
     let mut urls = Vec::<(String, String)>::new();
     for src in [
@@ -28,6 +29,9 @@ fn main() -> std::io::Result<()> {
         "public/directory.svg",
         "public/download.css",
         "public/download-i18n.js",
+        "public/docs.css",
+        "public/docs.js",
+        "public/docs.html",
         "admin/charts.js",
         "admin/admin.css",
         "admin/admin.js",
@@ -38,6 +42,17 @@ fn main() -> std::io::Result<()> {
     ] {
         let (group, name) = src.split_once('/').unwrap();
         let mut body = fs::read_to_string(format!("web/{src}"))?;
+        if group == "public" && name.ends_with(".html") {
+            let (href, label) = if name == "docs.html" {
+                ("/", "Downloads")
+            } else {
+                ("/docs", "API Docs")
+            };
+            let nav = header
+                .replace("{{switchHref}}", href)
+                .replace("{{switchLabel}}", label);
+            body = body.replace("{{header}}", &nav);
+        }
         if name == "admin.js" {
             body = [
                 fs::read_to_string("web/admin/identity.js")?,

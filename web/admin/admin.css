@@ -49,7 +49,7 @@ input:focus-visible,textarea:focus-visible { border-color: var(--blue); outline:
 input[type=file]::file-selector-button { font: inherit; border: none; border-radius: 5px; background: var(--light); color: var(--blue); padding: 4px 10px; margin-right: 12px; cursor: pointer }
 button:disabled { opacity: .55; cursor: wait }
 .danger { color: var(--danger) }
-.bar-content,.row,nav,.actions,.bar strong,.picker-title,.key-meta,.key-foot,.permissions,.tabs,.workflow h2 { display: flex; align-items: center; gap: 12px }
+.bar-content,.row,nav,.actions,.bar strong,.picker-title,.key-meta,.key-foot,.permissions,.tabs { display: flex; align-items: center; gap: 12px }
 .bar { position: sticky; top: 0; z-index: 3; background: #1e2737; color: #fff; white-space: nowrap }
 .bar-content { width: var(--wrap); margin: auto; min-height: 70px; gap: clamp(16px,3.5vw,56px) }
 .bar strong { font-size: 20px; letter-spacing: -.3px }
@@ -264,7 +264,7 @@ dialog .dropdown select { height: 41px; font: inherit; font-weight: 400 }
 
 .list { border-top: 1px solid var(--line); padding: 15px 0; margin: 0 }
 .list:last-child { padding-bottom: 0 }
-.list button,.key-foot button,.workflow button { font-size: 13px; padding: 5px 10px }
+.list button,.key-foot button { font-size: 13px; padding: 5px 10px }
 .badge,.permissions span,.count { padding: 3px 9px; border-radius: 6px; background: var(--soft); color: var(--muted); font-size: 12px }
 .badge { display: inline-flex; align-items: center; gap: 6px; border-radius: 20px; line-height: 1.6 }
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
@@ -279,7 +279,7 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 .key-layout { display: grid; grid-template-columns: 278px minmax(0,1fr); align-items: start; gap: 22px }
 .picker { position: sticky; top: 94px; padding: 18px 14px 12px }
 .picker-title { padding: 0 5px; gap: 8px }
-.picker-title h2,.workflow h2 { margin: 0; font-size: 16px }
+.picker-title h2 { margin: 0; font-size: 16px }
 .search { position: relative; margin: 14px 2px }
 .search svg { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--muted) }
 .search input[type=search] { padding: 8px 10px 8px 34px; background: var(--soft); font-size: 13px }
@@ -310,11 +310,6 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 .key-foot p { font-size: 13px }
 .target,.warning { padding: 10px 12px; border-radius: 8px; margin: 12px 0 }
 .target { background: var(--light); color: var(--blue) }
-.workflow .row { margin-bottom: 12px }
-.workflow h2 svg { color: var(--blue); width: 22px; height: 22px }
-.workflow summary { color: var(--blue); cursor: pointer; margin: 12px 0 0; width: fit-content }
-.workflow details p { margin: 10px 0; font-size: 13px }
-.workflow textarea { background: var(--soft); white-space: pre; overflow: auto }
 .limits label:last-child { grid-column: 2 }
 @media(min-width:701px) {
   .grid.api-limits { grid-template-columns: repeat(3,minmax(0,1fr)) }
@@ -333,6 +328,7 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 .tabs button:hover { color: var(--blue) }
 .tabs [aria-pressed=true] { font-weight: 600; color: var(--blue); background: var(--light) }
 #settings .grid { gap: 18px 20px }
+#site-card .grid label:last-child { grid-column: 1 / -1 }
 #settings label { margin: 0 }
 #settings details { padding: 0; margin-bottom: 14px }
 #settings summary { display: flex; align-items: center; gap: 11px; padding: 17px 22px; border-radius: 7px; cursor: pointer; font-weight: 600; font-size: 16px; list-style: none }
@@ -433,8 +429,22 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
 .signin dialog button { font-size: 22px; width: 34px; height: 34px; border: none; color: var(--muted) }
 .signin #form { min-height: 180px; padding: 12px }
 .signin iframe { width: 100%; display: block; border: 0; max-height: 72dvh }
+#logout-sheet {
+  position: fixed; inset: auto 0 max(16px,env(safe-area-inset-bottom)) 0; margin: 0 auto;
+  width: min(424px,calc(100vw - 24px)); max-height: calc(100dvh - 40px); overflow: auto;
+  padding: 0; border-radius: 16px; box-shadow: 0 14px 64px #081c3c38
+}
+#logout-sheet::backdrop { background: #0a152833 }
+#logout-content { padding: 20px 22px; font-size: 15px; overflow-wrap: anywhere }
+#logout-content:has(iframe) { padding: 6px }
+#logout-content iframe { display: block; width: 100%; border: 0; max-height: calc(100dvh - 64px); border-radius: 12px }
+.logout-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap }
+.logout-actions:has(button:not([hidden])) { padding: 0 20px 18px }
+#logout-proceed { background: #b52636; color: white; border-color: transparent }
 @media (prefers-reduced-motion: no-preference) {
   .signin dialog[open] { animation: appear .16s ease-out }
+  #logout-sheet[open] { animation: slide-up .18s ease-out }
+  @keyframes slide-up { from { opacity: 0; transform: translateY(16px) } }
   @keyframes appear { from { opacity: 0; transform: translateY(6px) } }
 }
 @media(max-width: 620px) {
@@ -552,8 +562,6 @@ output { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); 
   .metrics svg { width: 14px; height: 14px }
   .period-total { font-size: 18px }
   .key-panel .primary { width: 100% }
-  .workflow .row { gap: 8px }
-  .workflow h2 { font-size: 15px }
   .list .actions { gap: 6px }
   .list button { padding-inline: 8px }
   #access-card .card-status { display: none }

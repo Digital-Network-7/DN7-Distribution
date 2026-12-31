@@ -109,7 +109,6 @@ pub fn rows<P: rusqlite::Params>(db: &Connection, sql: &str, p: P) -> Result<Vec
 pub struct Settings {
     pub title: String,
     pub footer: String,
-    pub github: String,
     pub logo: String,
     pub max_connections: u32,
     pub per_ip: u32,
@@ -125,7 +124,6 @@ impl Default for Settings {
         Self {
             title: "DN7".into(),
             footer: "DN7 Distribution".into(),
-            github: "https://github.com/Digital-Network-7/DN7-Distribution".into(),
             logo: String::new(),
             max_connections: 0,
             per_ip: 12,
@@ -139,7 +137,12 @@ impl Default for Settings {
     }
 }
 pub fn settings(db: &Connection) -> Result<Settings> {
-    let s: String = db.query_row("SELECT settings FROM site WHERE id=1", [], |r| r.get(0))?;
+    // Ignore the retired link in stored JSON only. Keep admin request validation strict.
+    let s: String = db.query_row(
+        "SELECT json_remove(settings, '$.github') FROM site WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
     serde_json::from_str(&s).map_err(|_| INTERNAL)
 }
 pub fn directory(path: &Path) -> Result<()> {
@@ -530,6 +533,23 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_github_link_is_ignored_only_when_reading_stored_settings() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE site (id INTEGER PRIMARY KEY, settings TEXT)")
+            .unwrap();
+        let old = r#"{"title":"Private site","github":"https://example.org","mbps":73}"#;
+        db.execute("INSERT INTO site VALUES (1, ?)", [old]).unwrap();
+        let saved = settings(&db).unwrap();
+        assert_eq!(saved.title, "Private site");
+        assert_eq!(saved.mbps, 73);
+        assert!(serde_json::to_value(saved).unwrap().get("github").is_none());
+        assert!(serde_json::from_str::<Settings>(old).is_err());
+        db.execute("UPDATE site SET settings=?", [r#"{"unknown":true}"#])
+            .unwrap();
+        assert!(settings(&db).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn maintenance_ends_even_when_another_descriptor_is_open() {

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en" id="top">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Docs · {{title}}</title>
+  <link rel="icon" href="{{logo}}">
+  <link rel="stylesheet" href="/assets/download.css">
+  <link rel="stylesheet" href="/assets/docs.css">
+  <script defer src="/assets/download-i18n.js"></script>
+  <script defer src="/assets/docs.js"></script>
+</head>
+<body>
+<a class="skip" href="#start" data-zh="跳到正文">Skip to content</a>
+{{header}}
+<div class="shell">
+  <aside>
+    <div class="compact when-js">
+      <label for="section-select" data-zh="文档目录">Contents</label>
+      <select id="section-select"></select>
+    </div>
+    <div class="lookup when-js">
+      <label for="doc-search" data-zh="搜索接口">Search endpoints</label>
+      <div><svg aria-hidden="true"><use href="/assets/directory.svg#search"/></svg><input id="doc-search" type="search" autocomplete="off" aria-controls="matches" placeholder="GET /latest.json"></div>
+      <div id="matches" hidden></div>
+    </div>
+    <div class="contents" role="navigation" aria-label="Contents">
+      <a href="#start" data-zh="快速接入">Quick start</a>
+      <a href="#explore" data-zh="在线查询">Try a query</a>
+      <a href="#updates" data-zh="版本与平台">Versions & platforms</a>
+      <a href="#downloads" data-zh="下载与验签">Downloads & signatures</a>
+      <a href="#actions" data-zh="GitHub Actions">GitHub Actions</a>
+      <a href="#publish" data-zh="发布 API">Publish API</a>
+      <a href="#errors" data-zh="状态码与限流">Errors & limits</a>
+    </div>
+  </aside>
+  <main>
+    <section id="start">
+      <div class="eyebrow"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/></svg> DN7 Distribution <b>API v1</b></div>
+      <h1 data-zh="分发站 API 文档">Distribution API Docs</h1>
+      <p class="lead" data-zh="为客户端检查更新、下载并校验文件，或从 CI 发布新版本。所有示例都使用当前站点的根地址。">Check for updates, download and verify files, or publish releases from CI. Start with the origin of your distribution site.</p>
+      <div class="links"><a class="primary" href="#explore" data-zh="查询一个版本">Try a query</a><a href="#actions" data-zh="接入 GitHub Actions →">Set up GitHub Actions →</a></div>
+      <div class="audiences">
+        <a href="#updates"><strong data-zh="更新客户端">Updater</strong><code>GET /{project}/latest.json</code><span data-zh="公开读取，无需登录。">Public reads, no sign-in.</span></a>
+        <a href="#publish"><strong data-zh="自动化发布">Publisher</strong><code>/api/v1/</code><span data-zh="使用单个项目的 API Key。">Use one project API key.</span></a>
+      </div>
+      <figure class="sample"><figcaption data-zh="查询最新正式版 · Shell">Latest stable · Shell</figcaption><pre><code>curl -fsS '<span data-origin>https://dist.example.org</span>/{{example}}/latest.json?os=linux&amp;arch=x86_64'</code></pre></figure>
+    </section>
+    <section id="explore">
+      <h2 data-zh="在线查询">Try a query</h2>
+      <p data-zh="可直接查看本站的公开版本。只有点击查询才会发送一次 GET 请求，不携带 Cookie 或密钥。项目填写目录标识，例如 dn7-distribution。">Inspect a public release on this site. Run sends one GET without cookies or keys. Enter a project slug such as dn7-distribution.</p>
+      <noscript>Enable JavaScript to try a live query. All reference sections below work offline.</noscript>
+      <form id="explorer" class="when-js" autocomplete="off">
+        <div class="inputs">
+          <label><span data-zh="项目目录">Project</span><input name="project" value="{{example}}" required maxlength="64" spellcheck="false"></label>
+          <label><span data-zh="版本选择">Channel</span><select name="channel"><option>latest</option><option>preview</option><option value="version" data-zh="指定版本">Exact version</option></select></label>
+          <label><span data-zh="操作系统">OS</span><select name="os"><option value="" data-zh="全部">All</option></select></label>
+          <label><span data-zh="处理器架构">Architecture</span><select name="arch"><option value="" data-zh="全部">All</option></select></label>
+        </div>
+        <label id="version-field" hidden><span data-zh="版本号">Version</span><input name="version" placeholder="v1.0.0" required maxlength="128" disabled></label>
+        <label><span data-zh="已安装文件的 SHA-256（可选）">Installed SHA-256 (optional)</span><input name="installed_sha256" placeholder="installed_sha256" maxlength="64" spellcheck="false"></label>
+        <div class="request"><b class="get">GET</b> <code id="request-path"></code></div>
+        <div class="links"><button class="primary" id="query" data-zh="查询版本" type="submit">Run query</button><button id="copy-url" type="button" data-zh="复制地址">Copy URL</button></div>
+        <output id="result" aria-live="polite"></output><pre id="response" tabindex="0" hidden></pre>
+      </form>
+    </section>
+    <section id="updates">
+      <h2 data-zh="版本与平台">Versions &amp; platforms</h2>
+      <p data-zh="以下三个 JSON 接口都支持 GET 和 HEAD。把花括号内的占位符替换为实际值，按路径段分别做 URL 编码。">All three JSON endpoints support GET and HEAD. Substitute real values for placeholders and URL-encode each path segment.</p>
+      <dl class="endpoints">
+          <div id="stable">
+            <dt><b class="get">GET</b> <code>/{project}/latest.json</code></dt>
+            <dd><span data-zh="查找符合条件的最高正式版，按 SemVer 排序，忽略前缀 v。">Highest matching stable release by SemVer, ignoring a leading v.</span></dd>
+          </div>
+          <div id="preview">
+            <dt><b class="get">GET</b> <code>/{project}/preview.json</code></dt>
+            <dd><span data-zh="在正式版和预览版中选最高的匹配版本。手动锁定时，两个指针都只检查实际生效的版本。">Highest matching stable or preview release. A pinned pointer checks only its effective target.</span></dd>
+          </div>
+          <div id="manifest">
+            <dt><b class="get">GET</b> <code>/{project}/{version}/manifest.json</code></dt>
+            <dd><span data-zh="只查指定版本，包括 none。版本号必须完全匹配，已下架返回 410。">Search one exact version, including none. Removed releases return 410.</span></dd>
+          </div>
+        </dl>
+      <h3 data-zh="可选查询参数">Optional query parameters</h3>
+      <p data-zh="每个参数只能出现一次。os 和 arch 必须匹配同一个文件。不填平台则返回所选版本的全部文件。自动选择时，如果新版没有对应平台的文件，会继续查找较低的兼容版本。">Use each parameter once. Both os and arch must match one file. Omit both for the full release. Automatic selection can find an older compatible release when a newer one lacks the platform.</p>
+      <div class="platforms">
+        <strong>os</strong><code data-list="os">linux · windows · macos · android · ios · freebsd · openbsd · netbsd · dragonfly · solaris · illumos · aix · haiku</code>
+        <strong>arch</strong><code data-list="arch">x86_64 · aarch64 · x86 · arm · riscv64 · riscv32 · loongarch64 · powerpc · powerpc64 · s390x · mips · mips64 · wasm32 · wasm64 · sparc64</code>
+      </div>
+      <p data-zh="installed_sha256 接受安装包原件的 64 位小写十六进制摘要。仅匹配到一个文件且摘要一致时返回 204，正文为空。匹配多个文件或摘要不同时返回 200。无匹配返回 404。">installed_sha256 accepts the original package digest as 64 lowercase hexadecimal digits. One exact file match returns 204 with no body. Multiple files or a different digest return 200. No match returns 404.</p>
+      <figure class="sample"><figcaption data-zh="200 · 已筛选系统和架构，签名仅作示意">200 · Both filters applied, signature abbreviated</figcaption><pre><code>{
+  "version": "v1.0.0",
+  "files": [{
+    "url": "/my-app/v1.0.0/app-linux-x86_64",
+    "bytes": 3,
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "signature": "…"
+  }]
+}</code></pre></figure>
+      <p data-zh="指定过的 os、arch 不会重复返回。未指定的字段保留，未知值为 null。客户端应检查 HTTP 状态和文件数量，再使用返回的 url 下载。">Requested OS and architecture fields are omitted from each result. Unfiltered fields are included, with null for unknown values. Check the status and file count, then download from the returned url.</p>
+    </section>
+    <section id="downloads">
+      <h2 data-zh="下载与验签">Downloads &amp; signatures</h2>
+      <p data-zh="公开地址支持 GET 和 HEAD。目录以斜杠结尾。自动更新请使用 JSON 返回的实际路径，固定入口适用于文件名保持不变的下载链接。">Public resources accept GET and HEAD. Directory URLs end with a slash. Updaters should use the exact URL in JSON. Pointer links suit files with stable names.</p>
+      <dl class="endpoints">
+          <div id="root">
+            <dt><b class="get">GET</b> <code>/</code></dt>
+            <dd><span data-zh="浏览已启用的项目。">Browse enabled projects.</span></dd>
+          </div>
+          <div id="project">
+            <dt><b class="get">GET</b> <code>/{project}/</code></dt>
+            <dd><span data-zh="查看该项目的公开版本及指针。">List public releases and pointers for the project.</span></dd>
+          </div>
+          <div id="folder">
+            <dt><b class="get">GET</b> <code>/{project}/{version}/</code></dt>
+            <dd><span data-zh="查看版本文件，追加子目录和斜杠可继续浏览。">List files or append a nested directory and trailing slash to browse further.</span></dd>
+          </div>
+          <div id="latest-url">
+            <dt><b class="get">GET</b> <code>/{project}/latest/{path}</code></dt>
+            <dd><span data-zh="302 跳到正式版，保留路径和查询参数。省略路径时跳到版本目录。">302 to the stable release, preserving path and query. Omit the path for its directory.</span></dd>
+          </div>
+          <div id="preview-url">
+            <dt><b class="get">GET</b> <code>/{project}/preview/{path}</code></dt>
+            <dd><span data-zh="302 跳到预览指针目标。两个跳转都不缓存，未设置目标时返回 404。">302 to the preview target. Neither redirect is cached. A missing pointer returns 404.</span></dd>
+          </div>
+          <div id="file">
+            <dt><b class="get">GET</b> <code>/{project}/{version}/{path}</code></dt>
+            <dd><span data-zh="200 返回原件。单段 Range 可返回 206，起点越界返回 416。响应提供 X-Checksum-SHA256、ETag、Accept-Ranges。">200 returns the artifact. A single Range can return 206, an out-of-bounds start returns 416. Headers include X-Checksum-SHA256, ETag and Accept-Ranges.</span></dd>
+          </div>
+          <div id="keys">
+            <dt><b class="get">GET</b> <code>/.well-known/dn7-distribution.json</code></dt>
+            <dd><span data-zh="公钥集含 format 和 keys。每项含 algorithm、format、public_key 和 key_id。请通过可信渠道预置公钥。">The key set contains format and keys. Each entry has algorithm, format, public_key and key_id. Pin a trusted key independently.</span></dd>
+          </div>
+          <div id="health">
+            <dt><b class="get">GET</b> <code>/healthz</code></dt>
+            <dd><span data-zh="服务可响应时返回 200 和纯文本 ok。">200 with the plain text ok when the service responds.</span></dd>
+          </div>
+        </dl>
+      <h3 data-zh="验证下载文件">Verify a download</h3>
+      <p data-zh="从可信 HTTPS 站点解析根相对地址并限定同源。先核对 bytes 和 sha256，再用预置 Ed25519 公钥校验 signature。签名为标准 Base64，消息是 SHA-256 的 32 个原始字节。版本、路径和更新时效由 HTTPS 及客户端版本策略保障。">Resolve the root-relative path against the trusted HTTPS origin and require the same origin. Check bytes and sha256. Verify the Base64 signature with a pinned Ed25519 key over the 32 raw SHA-256 bytes. HTTPS and the client's version policy protect metadata and freshness.</p>
+      <p data-zh="下例用 curl 和 jq 下载唯一匹配的文件。事先把可信公钥集保存为 keys.json。示例仅接受版本根目录内无需转义的简单文件名。一般情况下应把镜像路径逐段解码后落盘。任一步失败就停止，成功验签后再安装。">This example uses curl and jq to fetch exactly one matching file. Save a trusted key set as keys.json first. The example assumes simple file names without percent escapes. Store mirror paths decoded. Install only after successful verification.</p>
+      <figure class="sample"><figcaption data-zh="下载并用分发站 CLI 验签 · Shell">Download and verify with the CLI · Shell</figcaption><pre><code>set -eu
+origin='<span data-https>https://dist.example.org</span>'
+mkdir -p mirror/my-app
+metadata=mirror/my-app/latest.linux.x86_64.json
+curl -fsS "$origin/my-app/latest.json?os=linux&amp;arch=x86_64" -o "$metadata"
+url=$(jq -er 'select(.files | length == 1) | .files[0].url
+  | select(test("^/my-app/[a-zA-Z0-9_+-][a-zA-Z0-9._+-]*/[a-zA-Z0-9_-][a-zA-Z0-9._+-]*$"))' "$metadata")
+mkdir -p "mirror$(dirname "$url")"
+curl -fsS "$origin$url" -o "mirror$url"
+dn7-distribution verify --public-key keys.json mirror my-app latest --platform linux x86_64</code></pre></figure>
+    </section>
+    <section id="actions">
+      <h2>GitHub Actions</h2>
+      <p data-zh="在后台为项目创建仅含 upload 和 publish 的 Key。把明文存入构建仓库的 Repository secrets，名称为 DN7_DISTRIBUTION_KEY。请勿把密钥放到客户端或工作流文件中。">Create a project key with upload and publish. Store it as DN7_DISTRIBUTION_KEY in the build repository's Actions secrets. Keep it out of clients and workflow files.</p>
+      <p data-zh="在标签构建任务生成 dist/ 产物后加入以下步骤。把 my-app 和文件名替换成你的值。示例固定到已发布的 Action 提交，发布后自动检查文件和签名。">Add this step after a tag build creates dist/. Replace my-app and the filename. The Action is pinned to a release commit and checks files and signatures after publishing.</p>
+      <figure class="sample"><figcaption data-zh="构建后的发布步骤 · YAML">Post-build step · YAML</figcaption><pre><code>- name: Publish to DN7 Distribution
+  id: release
+  uses: Digital-Network-7/DN7-Distribution@2c62cb170f3f6d56af0ee642c72d54c5df2e0429 # v0.1.11
+  with:
+    server: <span data-https>https://dist.example.org</span>
+    api-key: $&#123;{ secrets.DN7_DISTRIBUTION_KEY }}
+    expected-project: my-app
+    version: $&#123;{ github.ref_name }}
+    channel: stable
+    files: dist/**
+    platforms: |
+      {"app-linux-x86_64":{"os":"linux","arch":"x86_64"}}</code></pre></figure>
+      <p data-zh="若由 release.published 触发，先下载 Release 原件，用 github.event.release.tag_name 取版本。preview 预览版请改 channel 或省略以自动识别。files 支持每行一个 glob，platforms 的键使用移除共同目录前缀后的路径。">For a release.published workflow, first fetch the release assets and use github.event.release.tag_name. Set channel to preview for prereleases or omit it for automatic selection. files takes one glob per line. Key platforms by paths after stripping the shared directory prefix.</p>
+      <p data-zh="可用 public-key 固定 64 位小写十六进制公钥。成功后读取 steps.release.outputs.url。不可复现的构建可在同版本任务互斥后设置 replace-pending: true，只替换本 Key 名下清单已变的未发布批次。">Use public-key to pin the 64-digit lowercase hex key. Read steps.release.outputs.url after success. For non-reproducible builds, serialize jobs for each version before enabling replace-pending: true to replace a changed pending batch owned by this key.</p>
+    </section>
+    <section id="publish">
+      <h2 data-zh="发布 API">Publish API</h2>
+      <p data-zh="通过 HTTPS 调用。使用 Authorization: Bearer 加项目 Key，项目由 Key 确定。JSON 请求使用 Content-Type: application/json，上传文件时发送原始字节。批次 id 和文件 id 都按不透明字符串处理。">Use HTTPS with Authorization: Bearer and the project API key. The key selects the project. Send application/json except for raw file uploads. Treat batch and file IDs as opaque strings.</p>
+      <dl class="endpoints">
+          <div id="begin">
+            <dt><b class="post">POST</b> <code>/api/v1/releases</code></dt>
+            <dd><span data-zh="upload · 提交 version、files 和可选 channel。新批次返回 201，同一 Key 和相同清单重试返回 200，均含文件 ID 和进度。">upload · Send version, files and optional channel. 201 for a new batch, 200 on a retry with the same key and manifest. Both include file IDs and progress.</span></dd>
+          </div>
+          <div id="progress">
+            <dt><b class="get">GET</b> <code>/api/v1/releases/{id}</code></dt>
+            <dd><span data-zh="发起者或 read · 读取批次，files[].ready 为 0 表示待传，1 表示已验证。其他 Key 不能读取未发布批次。">Owner or read · File ready is 0 for pending or 1 for verified. Other keys cannot view a pending batch.</span></dd>
+          </div>
+          <div id="upload">
+            <dt><b class="put">PUT</b> <code>/api/v1/releases/{id}/files/{file}</code></dt>
+            <dd><span data-zh="发起者 + upload · 上传单个文件，长度及摘要匹配后返回 ready=true。失败后重传整个未完成文件。">Owner + upload · Send the file itself. A size and digest match returns ready=true. Retry the entire unfinished file.</span></dd>
+          </div>
+          <div id="commit">
+            <dt><b class="post">POST</b> <code>/api/v1/releases/{id}/publish</code></dt>
+            <dd><span data-zh="发起者 + publish · 提交全部文件并签名，返回批次及相对目录 url。">Owner + publish · Commit and sign all files. Returns the batch and its relative directory url.</span>
+              <code class="payload">{}</code></dd>
+          </div>
+          <div id="discard">
+            <dt><b class="post">POST</b> <code>/api/v1/releases/{id}/discard</code></dt>
+            <dd><span data-zh="发起者 + upload · 丢弃未发布批次，释放版本号。检查 cleanup_pending。已发布的版本无法丢弃。">Owner + upload · Discard a pending batch and release its version. Check cleanup_pending. Published versions cannot be discarded.</span>
+              <code class="payload">{}</code></dd>
+          </div>
+          <div id="list">
+            <dt><b class="get">GET</b> <code>/api/v1/releases</code></dt>
+            <dd><span data-zh="read · 列出本项目可见批次的状态、文件数、字节数与时间。时间使用 Unix 秒。">read · List visible batches with status, file count, byte size and timestamps in Unix seconds.</span></dd>
+          </div>
+          <div id="classify">
+            <dt><b class="put">PUT</b> <code>/api/v1/versions/{version}/channel</code></dt>
+            <dd><span data-zh="classify · 单独授权。按版本号修改已发布版本的分类，返回 changed、latest 和 preview，保留文件、签名和发布时间。">classify · Separate permission. Reclassify an exact published version. Returns changed, latest and preview while preserving files, signatures and timestamps.</span>
+              <code class="payload">{"channel":"stable"}</code></dd>
+          </div>
+          <div id="remove">
+            <dt><b class="delete">DELETE</b> <code>/api/v1/releases/{id}</code></dt>
+            <dd><span data-zh="delete · 下架整个已发布版本，原地址 410，版本号不可重用。待发布批次返回 409。">delete · Remove a published release. The URL returns 410 and the version stays reserved. A pending batch returns 409.</span></dd>
+          </div>
+        </dl>
+      <h3 data-zh="从清单到发布">From manifest to release</h3>
+      <p data-zh="下面的文件内容只有 abc 三个字节，末尾无换行。请先在测试项目创建 upload 和 publish 权限的 Key，并用环境变量注入。该示例会实际发布一个版本。">The file below contains three bytes, abc, without a trailing newline. Use a test project with an upload and publish key supplied through the environment. This shell example publishes a real release when you run it.</p>
+      <figure class="sample"><figcaption data-zh="创建、上传、发布 · curl 与 jq">Create, upload and publish · curl + jq</figcaption><pre><code>set -eu
+base='<span data-https>https://dist.example.org</span>/api/v1/releases'
+auth="Authorization: Bearer $DN7_DISTRIBUTION_KEY"
+batch=$(curl -fsS "$base" -H "$auth" -H 'Content-Type: application/json' --data '{
+  "version":"v1.0.0", "channel":"stable",
+  "files":[{"path":"app-linux-x86_64","os":"linux","arch":"x86_64",
+    "bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]
+}')
+id=$(printf '%s' "$batch" | jq -er '.id')
+file=$(printf '%s' "$batch" | jq -er '.files[0].id')
+if [ "$(printf '%s' "$batch" | jq -r '.files[0].ready')" = 0 ]; then
+  printf abc | curl -fsS -X PUT "$base/$id/files/$file" -H "$auth" \
+    -H 'Content-Type: application/octet-stream' --data-binary @-
+fi
+curl -fsS "$base/$id/publish" -H "$auth" -H 'Content-Type: application/json' --data '{}'</code></pre></figure>
+      <p data-zh="每批 1 至 4096 个文件，JSON 最大 2 MiB，单文件最大 64 GiB。路径用 / 分段，不允许空段、相对跳转或同名冲突。版本号最长 128 位，使用字母、数字和 . _ + -，不能以点开头，首个点之前不得是 latest 或 preview。">Declare 1–4096 files, up to 2 MiB of JSON and 64 GiB per file. Use slash-separated paths without empty segments, traversal or collisions. Versions allow 1–128 letters, digits and . _ + - without a leading dot. The first dot-separated segment cannot be latest or preview.</p>
+      <p data-zh="channel 可填 stable、preview、none。省略时按版本号识别。none 仅提供固定版本。每个文件的 os 和 arch 独立处理，省略时从文件名推断，null 留空。">Use stable, preview or none for channel, or omit it for version-based detection. none is accessible by exact version only. Each omitted OS or architecture is inferred from the filename. Use null to leave it unassigned.</p>
+      <p data-zh="同一 Key 的待发布清单发生变化时，409 响应会给出 pending_manifest_conflict 和 pending_id。确认旧任务已停止后才能丢弃并重建。换 Key 后需由原 Key 或管理员丢弃。">A changed pending manifest with the same key returns 409 with pending_manifest_conflict and pending_id. Stop the original job before discarding the batch. After key rotation, use the original key or an administrator to discard it.</p>
+      <figure class="sample"><figcaption data-zh="将已有版本改为正式版 · 仅需 classify">Promote a release · classify only</figcaption><pre><code>curl -fsS -X PUT '<span data-https>https://dist.example.org</span>/api/v1/versions/v1.0.0/channel' \
+  -H "Authorization: Bearer $DN7_CLASSIFY_KEY" \
+  -H 'Content-Type: application/json' --data '{"channel":"stable"}'</code></pre></figure>
+    </section>
+    <section id="errors">
+      <h2 data-zh="状态码与限流">Errors &amp; limits</h2>
+      <p data-zh="先检查状态码再解析正文。业务错误通常返回带 error 的 JSON，代理也可能返回纯文本。请勿记录认证头或密钥。">Check the status before parsing. Service errors often contain a JSON error field, while proxies can return text. Keep authorization headers and keys out of logs.</p>
+      <dl class="statuses">
+        <dt>200 · 201 · 204</dt><dd data-zh="成功、创建成功或成功且无正文。">OK, created or success without a body.</dd>
+        <dt>400 · 415 · 422</dt><dd data-zh="检查格式、媒体类型、平台名、路径和摘要。">Check encoding, media type, platform names, paths and digests.</dd>
+        <dt>401 · 403</dt><dd data-zh="检查项目 Key 是否有效，是否具有所需权限。">Check the project key and its permissions.</dd>
+        <dt>404 · 410</dt><dd data-zh="无匹配结果或记录不存在。410 表示版本已下架。">No match or missing resource. 410 means a removed release.</dd>
+        <dt>409</dt><dd data-zh="版本已占用、文件未齐或状态有变。请先查询最新状态。">Version conflict, missing files or stale state. Refresh before retrying.</dd>
+        <dt>413 · 507</dt><dd data-zh="清单、文件或项目超限，或站点空间不足。">Payload, file or project too large, or insufficient storage.</dd>
+        <dt>408 · 429 · 503</dt><dd data-zh="超时、请求过多或服务暂时不可用。退避重试并遵守 Retry-After。">Timeout, rate limit or temporary outage. Back off and honor Retry-After.</dd>
+      </dl>
+      <p data-zh="三个版本查询接口和公钥集共享额度，默认每个来源每秒 20 次，最多积攒 50 次，全站不限。IPv6 按 /64 聚合。上传全站最多并发 16 个文件，每个 Key 最多 4 个。">Version queries and the key set share a default allowance of 20 requests per second per source, with a burst of 50 and no global limit. IPv6 is grouped by /64. Uploads allow 16 concurrent files per site and 4 per key.</p>
+    </section>
+    <footer><bdi>{{footer}}</bdi><a href="#top" data-zh="返回顶部 ↑">Back to top ↑</a></footer>
+  </main>
+</div>
+</body>
+</html>

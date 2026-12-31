@@ -2,6 +2,119 @@
 use super::*;
 
 const START: &str = "/admin/oidc/browser/start";
+const LOGOUT: &str = "/admin/api/logout?mode=embed";
+const ENDED: &str = "/admin/oidc/logout/complete";
+
+async fn exit_ticket(f: &Fixture, cookie: &str) -> Value {
+    let r = f.post(LOGOUT, cookie, json!({})).await;
+    r.status(200);
+    let v = r.json();
+    assert_eq!(v["action"], "logout");
+    assert_eq!(v["origin"], ORIGIN);
+    assert_eq!(v.as_object().unwrap().len(), 4);
+    assert!(!r.2.contains("access-first"));
+    let key = v["request"].as_str().unwrap();
+    assert_eq!(
+        v["frame"],
+        format!("{}/embed/logout?request={key}", f.id.issuer)
+    );
+    json!({"request":key,"receipt":"r".repeat(43)})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_logout_only_ends_the_device_that_confirmed_once() {
+    let f = Fixture::new().await;
+    f.post(LOGOUT, "", json!({})).await.status(401);
+    let first = f.login().await;
+    let cancelled = exit_ticket(&f, &first).await;
+    f.get("/admin/api/me", &first).await.status(200);
+    let data = exit_ticket(&f, &first).await;
+    assert_ne!(cancelled["request"], data["request"]);
+    *f.id.sid.lock().unwrap() = GROUP.into();
+    let second = f.login().await;
+    f.post(ENDED, &second, data.clone()).await.status(401);
+    f.post(ENDED, "", data.clone()).await.status(401);
+    for origin in [None, Some("https://other.dn7.cn")] {
+        let mut headers = vec![("content-type", "application/json")];
+        if let Some(origin) = origin {
+            headers.push(("origin", origin));
+        }
+        f.call("POST", ENDED, &first, &headers, &data.to_string())
+            .await
+            .status(403);
+    }
+    assert_eq!(f.id.redemptions.load(Ordering::SeqCst), 0);
+    let done = f.post(ENDED, &first, data.clone()).await;
+    done.status(204);
+    assert!(
+        done.1[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    f.post(ENDED, &first, data).await.status(401);
+    assert_eq!(f.id.redemptions.load(Ordering::SeqCst), 1);
+    f.get("/admin/api/me", &first).await.status(401);
+    f.get("/admin/api/me", &second).await.status(200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_logout_accepts_a_bound_receipt_even_after_backchannel() {
+    let f = Fixture::new().await;
+    let session = f.login().await;
+    let data = exit_ticket(&f, &session).await;
+    f.backchannel(&f.id.jwt("logout+jwt", logout_claims(&f.id)))
+        .await
+        .status(200);
+    f.id.override_access(json!({"active":false}));
+    f.post(ENDED, &session, data).await.status(204);
+    f.get("/admin/api/me", &session).await.status(401);
+    let count: i64 = f
+        .site
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT count(*) FROM events WHERE action='logout'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_logout_validates_ticket_purpose_outcome_and_expiry() {
+    let f = Fixture::new().await;
+    let session = f.login().await;
+    for patch in [
+        json!({"frame":"https://other.dn7.cn/embed/logout"}),
+        json!({"action":"login"}),
+        json!({"origin":"https://other.dn7.cn"}),
+    ] {
+        *f.id.browser_ticket.lock().unwrap() = patch;
+        f.post(LOGOUT, &session, json!({})).await.status(503);
+    }
+    *f.id.browser_ticket.lock().unwrap() = json!({});
+    for patch in [json!({"action":"login"}), json!({"ended":false})] {
+        *f.id.browser_reply.lock().unwrap() = patch;
+        let data = exit_ticket(&f, &session).await;
+        f.post(ENDED, &session, data.clone()).await.status(401);
+        f.post(ENDED, &session, data).await.status(401);
+        f.get("/admin/api/me", &session).await.status(200);
+    }
+    *f.id.browser_reply.lock().unwrap() = json!({});
+    let data = exit_ticket(&f, &session).await;
+    f.site
+        .db(|db| {
+            db.execute("UPDATE dn7_flows SET expires=0", [])?;
+            Ok(())
+        })
+        .unwrap();
+    f.post(ENDED, &session, data).await.status(401);
+    f.get("/admin/api/me", &session).await.status(200);
+    f.id.override_access(json!({"active":false}));
+    f.post(LOGOUT, &session, json!({})).await.status(401);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn spent_receipts_expire_and_top_level_fallback_invalidates_pending_login() {
@@ -97,13 +210,11 @@ async fn only_guest_admin_pages_load_the_sdk_and_debug_still_redirects() {
     let session = f.login().await;
     let page = f.get("/admin/", &session).await;
     page.status(200);
-    assert!(
-        !page.2.contains("dn7-id.js")
-            && !page.1[header::CONTENT_SECURITY_POLICY]
-                .to_str()
-                .unwrap()
-                .contains("id.dn7.cn")
-    );
+    assert!(!page.2.contains("dn7-id.js"));
+    let csp = page.1[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(csp.contains("frame-src https://id.dn7.cn/embed/logout"));
+    assert!(csp.contains("script-src 'self';") && csp.contains("connect-src 'self';"));
+    assert_eq!(csp.matches("id.dn7.cn").count(), 1);
     let debug = Fixture::environment(true).await;
     for path in ["/admin", "/admin/"] {
         let r = debug.get(path, "").await;
